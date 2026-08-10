@@ -2,26 +2,6 @@
 <kml xmlns="http://www.opengis.net/kml/2.2">
 <Document>
   <name>我的耕地邊界</name>
-  <Placemark>
-    <name>埔中段 0439-0000</name>
-    <description>縣市：南投縣
-鄉鎮市區：名間鄉
-地段：埔中段
-地號：0439-0000
-區號：旻32
-耕地面積：0.61860
-農民名稱：蔡12</description>
-    <Style>
-      <LineStyle><color>ff29caff</color><width>2</width></LineStyle>
-      <PolyStyle><color>4d29caff</color></PolyStyle>
-    </Style>
-    <Polygon>
-      <outerBoundaryIs>
-        <LinearRing>
-          <coordinates>120.653151059865,23.8155869849994,0 120.652582229291,23.8154196488346,0 120.652961253315,23.8145970943937,0 120.652995472487,23.8145619195015,0 120.653240518716,23.8147012207469,0 120.653280103672,23.8147447063994,0 120.653305824155,23.8147978948757,0 120.653551694949,23.8149966128005,0 120.653540392403,23.8150320830967,0 120.653151059865,23.8155869849994,0</coordinates>
-        </LinearRing>
-      </outerBoundaryIs>
-    </Polygon>
-  </Placemark>
+
 </Document>
 </kml>
