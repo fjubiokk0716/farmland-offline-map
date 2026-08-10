@@ -1,28 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
 <Document>
-  <name>我的耕地边界</name>
-  <Placemark>
-    <name>虎子坑段 0504-0000</name>
-    <description>縣市：南投縣
-鄉鎮市區：名間鄉
-地段：虎子坑段
-地號：0504-0000
-區號：旻30
-耕地面積：0.11220
-農民名稱：蔡12</description>
-    <Style>
-      <LineStyle><color>ff29caff</color><width>2</width></LineStyle>
-      <PolyStyle><color>4d29caff</color></PolyStyle>
-    </Style>
-    <Polygon>
-      <outerBoundaryIs>
-        <LinearRing>
-          <coordinates>120.688199390973,23.8615297124534,0 120.688149069481,23.8615022507226,0 120.688154284639,23.8614892495568,0 120.687913304888,23.8613707438756,0 120.687922749305,23.8613259669183,0 120.688021430719,23.8610929761272,0 120.688307190595,23.8612280513897,0 120.688276226407,23.8613418887322,0 120.688199390973,23.8615297124534,0</coordinates>
-        </LinearRing>
-      </outerBoundaryIs>
-    </Polygon>
-  </Placemark>
+  <name>我的耕地邊界</name>
   <Placemark>
     <name>虎子坑段 0523-0000</name>
     <description>縣市：南投縣
