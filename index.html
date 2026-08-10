@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>离线地图定位</title>
+<link rel="manifest" href="./manifest.json" />
+<meta name="theme-color" content="#2e7d32" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="topbar">
+    <select id="layerSelect">
+      <option value="PHOTO2" selected>卫星/航照影像</option>
+      <option value="EMAP5">通用电子地图</option>
+    </select>
+    <span id="netStatus" class="badge">检查中…</span>
+  </div>
+
+  <div id="coordbox">
+    <div id="coordWGS">WGS84：等待定位…</div>
+    <div id="coordTWD97">TWD97：--</div>
+    <div id="accuracy">精度：--</div>
+  </div>
+
+  <div id="controls">
+    <button id="locateBtn" title="定位/追踪目前位置">📍 定位</button>
+    <button id="cacheBtn" title="把目前画面的地图快取到手机上，供离线使用">⬇️ 快取此画面</button>
+    <button id="myLandBtn" title="回到我的地号范围">🌾 我的地</button>
+  </div>
+
+  <div id="cacheProgress" class="hidden">
+    <div id="cacheProgressBar"></div>
+    <div id="cacheProgressText">快取中…</div>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="./twd97.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

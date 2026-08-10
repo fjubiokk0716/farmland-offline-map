@@ -1,0 +1,51 @@
+html, body { margin: 0; height: 100%; font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; }
+#map { position: absolute; inset: 0; }
+
+#topbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 10px; background: rgba(0,0,0,0.55); backdrop-filter: blur(4px);
+}
+#layerSelect {
+  padding: 6px 8px; border-radius: 6px; border: none; font-size: 14px;
+}
+.badge {
+  color: #fff; font-size: 12px; padding: 4px 8px; border-radius: 12px; background: #555;
+}
+.badge.online { background: #2e7d32; }
+.badge.offline { background: #b71c1c; }
+
+#coordbox {
+  position: absolute; top: 50px; left: 8px; z-index: 1000;
+  background: rgba(0,0,0,0.6); color: #fff; padding: 8px 10px; border-radius: 8px;
+  font-size: 12px; line-height: 1.6; min-width: 210px;
+}
+
+#controls {
+  position: absolute; bottom: 24px; left: 0; right: 0; z-index: 1000;
+  display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; padding: 0 8px;
+}
+#controls button {
+  padding: 12px 14px; border: none; border-radius: 24px; font-size: 14px;
+  background: #2e7d32; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+}
+#controls button:active { background: #1b5e20; }
+#cacheBtn { background: #1565c0; }
+#cacheBtn:active { background: #0d47a1; }
+#myLandBtn { background: #ef6c00; }
+#myLandBtn:active { background: #e65100; }
+
+#cacheProgress {
+  position: absolute; bottom: 80px; left: 20px; right: 20px; z-index: 1000;
+  background: rgba(0,0,0,0.7); border-radius: 8px; padding: 8px 10px; color: #fff; font-size: 12px;
+}
+#cacheProgressBar { height: 6px; background: #333; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+#cacheProgressBar::after {
+  content: ""; display: block; height: 100%; width: var(--pct, 0%); background: #ffca28; transition: width .2s;
+}
+.hidden { display: none !important; }
+
+#toast {
+  position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); z-index: 1001;
+  background: rgba(0,0,0,0.85); color: #fff; padding: 10px 16px; border-radius: 20px; font-size: 13px;
+}
