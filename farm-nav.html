@@ -62,6 +62,8 @@ tr.link{cursor:pointer}
 .opt input[type=checkbox]{width:22px;height:22px}
 .toastbtn{margin-left:10px;background:#ffb300;color:#000;border:0;border-radius:14px;padding:5px 12px;font-size:14px;font-weight:700}
 .toast{pointer-events:auto;position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 130px);background:rgba(0,0,0,.85);color:#fff;border-radius:20px;padding:8px 14px;font-size:14px;z-index:9;display:none;max-width:90%;text-align:center}
+.tip{font-size:15px;color:#222}.tiprow{padding:6px 2px;border-bottom:1px solid #ddd}.tiprow:last-of-type{border:0}.tiprow small{color:#666}.tiprow div{color:#555;font-size:13px}.tipmore{font-size:12px;color:#888;padding-top:4px}
+.maplibregl-popup-content{padding:8px 12px;border-radius:10px}
 .lbl{background:rgba(255,255,255,.88);color:#222;font-size:12px;font-weight:700;padding:0 4px;border-radius:4px;border:1px solid rgba(0,0,0,.35);white-space:nowrap;pointer-events:none}
 .lbl.done{background:rgba(200,230,201,.9);color:#1b5e20}
 .lbl.sel{background:#1e88e5;color:#fff}
@@ -434,7 +436,10 @@ function applyFilter(){
   const f = opts.showDone ? null : ['!=', ['get', 'done'], true];
   ['p-fill','p-line'].forEach(l => { if (map.getLayer(l)) map.setFilter(l, f); });
 }
-function refreshSource(){ const s = map.getSource('parcels'); if (s) s.setData(geojson()); }
+function pinsGeo(){
+  return { type: 'FeatureCollection', features: parcels.filter(p => !p.done || opts.showDone).map(p => ({ type: 'Feature', properties: { id: p.id, sel: p.id === selId, done: !!p.done }, geometry: { type: 'Point', coordinates: p.cen } })) };
+}
+function refreshSource(){ const s = map.getSource('parcels'); if (s) s.setData(geojson()); const q = map.getSource('pins'); if (q) q.setData(pinsGeo()); }
 
 function initMap(){
   map = new maplibregl.Map({
@@ -451,19 +456,30 @@ function initMap(){
     map.addLayer({ id: 'p-line', type: 'line', source: 'parcels', paint: {
       'line-color': ['case', ['get','sel'], '#0d47a1', ['get','done'], '#1b5e20', '#e65100'],
       'line-width': ['case', ['get','sel'], 4, 2] } });
+    map.addSource('pins', { type: 'geojson', data: pinsGeo() });
+    map.addLayer({ id: 'p-pin', type: 'circle', source: 'pins', minzoom: 13, paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 4, 16, 8, 19, 11],
+      'circle-color': ['case', ['get','sel'], '#1e88e5', ['get','done'], '#2e7d32', '#e53935'],
+      'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2 } });
     map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10 } });
     map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1565c0', 'line-width': 6 } });
     map.addSource('guide', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer({ id: 'guide-line', type: 'line', source: 'guide', paint: { 'line-color': '#d81b60', 'line-width': 3, 'line-dasharray': [2, 1.5] } });
     setBase(opts.base); applyFilter();
-    map.on('click', 'p-fill', e => {
+    const hitAt = pt => {
+      const bb = [[pt.x - 16, pt.y - 16], [pt.x + 16, pt.y + 16]];
+      let fs = map.queryRenderedFeatures(bb, { layers: ['p-pin'] });
+      if (!fs.length) fs = map.queryRenderedFeatures(pt, { layers: ['p-fill'] });
+      const ids = []; fs.forEach(f => { if (ids.indexOf(f.properties.id) < 0) ids.push(f.properties.id); });
+      return ids;
+    };
+    map.on('click', e => {
       if (Date.now() < suppressClickUntil) return;
-      const ids = []; (e.features||[]).forEach(f => { if (ids.indexOf(f.properties.id) < 0) ids.push(f.properties.id); });
-      showParcel(ids);
+      const ids = hitAt(e.point); if (!ids.length) { closeTip(); return; }
+      showTip(ids);
     });
-    map.on('mouseenter', 'p-fill', () => map.getCanvas().style.cursor = 'pointer');
-    map.on('mouseleave', 'p-fill', () => map.getCanvas().style.cursor = '');
+    map.on('mousemove', e => { map.getCanvas().style.cursor = hitAt(e.point).length ? 'pointer' : ''; });
     map.on('moveend', scheduleStats);
     map.on('move', scheduleLabels);
     map.on('error', ev => { // 底圖載入失敗提示
@@ -500,29 +516,22 @@ function initMap(){
 /* ---------- 標籤 ---------- */
 let labelT = null;
 function scheduleLabels(){ if (labelT) return; labelT = setTimeout(() => { labelT = null; updateLabels(); }, 120); }
-function updateLabels(){
-  if (!mapReady) return;
-  const want = new Map();
-  if (map.getZoom() >= 16) {
-    const c = map.getContainer(), W = c.clientWidth, H = c.clientHeight, ctr = map.getCenter();
-    const cand = [];
-    parcels.forEach(p => {
-      if (p.done && !opts.showDone) return;
-      const s = map.project(p.cen);
-      if (s.x < -20 || s.y < -20 || s.x > W + 20 || s.y > H + 20) return;
-      cand.push({ p, d: Math.hypot(p.cen[0]-ctr.lng, p.cen[1]-ctr.lat) });
-    });
-    cand.sort((a,b)=>a.d-b.d).slice(0, 70).forEach(o => want.set(o.p.id, o.p));
-  }
-  labelMarkers.forEach((m, id) => { if (!want.has(id)) { m.remove(); labelMarkers.delete(id); } });
-  want.forEach((p, id) => {
-    let m = labelMarkers.get(id);
-    if (!m) {
-      const el = document.createElement('div'); el.className = 'lbl' + (p.done ? ' done' : '') + (id === selId ? ' sel' : ''); el.textContent = p.no;
-      m = new maplibregl.Marker({ element: el, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat(p.cen).addTo(map);
-      labelMarkers.set(id, m);
-    } else { const el = m.getElement(); el.classList.toggle('done', !!p.done); el.classList.toggle('sel', id === selId); }
+function updateLabels(){ labelMarkers.forEach(m => m.remove()); labelMarkers.clear(); }
+let tipPopup = null;
+function closeTip(){ if (tipPopup) { tipPopup.remove(); tipPopup = null; } }
+function showTip(ids){
+  closeTip(); hitIds = ids;
+  const ps = ids.map(byId).filter(Boolean).slice(0, 5); if (!ps.length) return;
+  const box = document.createElement('div'); box.className = 'tip';
+  ps.forEach(p => {
+    const d = document.createElement('div'); d.className = 'tiprow';
+    d.innerHTML = '<b>' + esc(p.town) + ' ' + esc(p.noRaw) + '</b>' + (p.sub ? ' <small>' + esc(p.sub) + '</small>' : '') + '<div>' + esc(p.farmer || '') + (p.done ? ' ・ <span style="color:#2e7d32">已完成</span>' : '') + '</div>';
+    d.onclick = () => { closeTip(); renderParcel(p.id); };
+    box.appendChild(d);
   });
+  if (ids.length > ps.length) { const m = document.createElement('div'); m.className = 'tipmore'; m.textContent = '還有 ' + (ids.length - ps.length) + ' 筆重疊，放大再點'; box.appendChild(m); }
+  const hint = document.createElement('div'); hint.className = 'tipmore'; hint.textContent = '點上面名稱開啟操作'; box.appendChild(hint);
+  tipPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, maxWidth: '260px' }).setLngLat(ps[0].cen).setDOMContent(box).addTo(map);
 }
 
 /* ---------- 統計（隨縮放/平移自動更新） ---------- */
