@@ -615,16 +615,16 @@ function renderParcel(id){
   h += '<div class="grid">';
   h += '<button class="btn pri" id="pTarget">' + (selId === id ? '取消目標' : '設為目標') + '</button>';
   h += '<button class="btn ' + (p.done ? 'ghost' : 'ok') + '" id="pDone">' + (p.done ? '取消完成' : '標記完成') + '</button>';
-  h += '<button class="btn" id="pRoad" style="grid-column:1/3">' + (hasPt ? '顯示路線到已記住的停靠點' : '找最近的大馬路 → 顯示路線') + '</button>';
-  if (hasPt) h += '<button class="btn ghost sm" id="pRoadG">用 Google 地圖導航</button><button class="btn ghost sm" id="pRoadRe">重新找路</button><button class="btn ghost sm full" id="pRoadClr">清除停靠點</button>';
+  h += '<button class="btn" id="pRoad" style="grid-column:1/3">' + (hasPt ? '顯示路線到已記住的停靠點' : '顯示路線') + '</button>';
+  if (hasPt) h += '<button class="btn ghost sm" id="pRoadG">用 Google 地圖導航</button><button class="btn ghost sm" id="pRoadClr">清除停靠點</button>';
   h += '</div><div class="meta" style="margin-top:8px">想導航到別的地方？在地圖上<b>長按</b>任一處就能放圖釘。</div>';
   $('sheetParcel').innerHTML = h; openSheet('sheetParcel');
   $('pClose').onclick = () => $('sheetParcel').style.display = 'none';
   $('sheetParcel').querySelectorAll('[data-i]').forEach(b => b.onclick = () => renderParcel(b.getAttribute('data-i')));
   $('pTarget').onclick = () => { setTarget(selId === id ? null : id); renderParcel(id); };
   $('pDone').onclick = () => { setDone(id, !p.done); $('sheetParcel').style.display = 'none'; };
-  $('pRoad').onclick = () => { if (navPts[id]) { $('sheetParcel').style.display = 'none'; setDest(navPts[id][0], navPts[id][1], nameOf(p) + ' 停靠點'); } else findRoads(id); };
-  if (hasPt) { $('pRoadG').onclick = () => openGoogle(navPts[id]); $('pRoadRe').onclick = () => findRoads(id); $('pRoadClr').onclick = () => { delete navPts[id]; LS.set('navpt', navPts); renderParcel(id); }; }
+  $('pRoad').onclick = () => { if (navPts[id]) { $('sheetParcel').style.display = 'none'; setDest(navPts[id][0], navPts[id][1], nameOf(p) + ' 停靠點'); } else routeToParcel(p); };
+  if (hasPt) { $('pRoadG').onclick = () => openGoogle(navPts[id]); $('pRoadClr').onclick = () => { delete navPts[id]; LS.set('navpt', navPts); renderParcel(id); }; }
 }
 function setTarget(id){
   selId = id; alerted = {}; minD = null; overAlerted = false; refreshSource(); updateLabels(); updateBanner();
@@ -640,55 +640,15 @@ function setDone(id, v){
   if ($('sheetRoad').getAttribute('data-hist')) renderPending();
 }
 
-/* ---------- 導航點：找大馬路 / 自訂 ---------- */
+/* ---------- 導航點：直接顯示路線 / 自訂 ---------- */
+// 目的地取田區邊界上離目前位置最近的點（不用田中心），由路線服務自動貼到道路上
+function routeToParcel(p){
+  $('sheetParcel').style.display = 'none';
+  if (!lastFix) { toast('還沒取得定位，無法規劃路線'); return; }
+  const e = distToPolygon(lastFix.lon, lastFix.lat, p.ring);
+  setDest(e.lon, e.lat, nameOf(p));
+}
 function openGoogle(pt){ window.open('https://www.google.com/maps/dir/?api=1&destination=' + pt[1].toFixed(6) + ',' + pt[0].toFixed(6) + '&travelmode=driving', '_blank'); }
-const HWY = 'trunk|primary|secondary|tertiary|unclassified|residential|living_street|trunk_link|primary_link|secondary_link|tertiary_link';
-async function overpass(q, ms){
-  // 第一台快但偶爾故障（故障時會立刻回錯誤）；第二台穩但慢；最後再試第一台一次
-  const eps = ['https://overpass.private.coffee/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-  const fails = [];
-  for (let i = 0; i < eps.length; i++) {
-    const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), ms || 30000);
-    try {
-      const r = await fetch(eps[i], { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-      const text = await r.text();
-      if (!r.ok) throw new Error(r.status === 429 ? '查詢太頻繁被限制' : r.status >= 502 && r.status <= 504 ? '伺服器忙線（' + r.status + '）' : '伺服器拒絕（' + r.status + '）');
-      let j; try { j = JSON.parse(text); } catch (x) { throw new Error(/rate_limited|Too Many/i.test(text) ? '查詢太頻繁被限制' : /too busy|timeout/i.test(text) ? '伺服器忙線' : '回傳的不是道路資料'); }
-      if (j.remark && /error|timed out|out of memory/i.test(j.remark)) throw new Error('伺服器查詢逾時，資料不完整');
-      return j;
-    } catch (e) {
-      const why = e.name === 'AbortError' ? '逾時' : e.name === 'TypeError' ? '連不上' : e.message;
-      fails.push('伺服器' + (i + 1) + '：' + why);
-    } finally { clearTimeout(to); }
-  }
-  throw new Error('道路資料下載失敗（' + fails.join('；') + '）。請等 30 秒再按一次');
-}
-async function findRoads(id){
-  const p = byId(id); if (!p) return;
-  $('sheetRoad').innerHTML = '<button class="close" id="rClose">✕</button><h3>找最近的道路…</h3><div class="meta">查詢 ' + esc(nameOf(p)) + ' 附近的道路資料（需要網路，可能要半分鐘）</div>';
-  openSheet('sheetRoad'); $('rClose').onclick = () => $('sheetRoad').style.display = 'none';
-  const pad = 0.004, b = p.bbox; // 約 400 公尺
-  const hw = opts.svc ? HWY + '|service|track' : HWY;
-  const q = '[out:json][timeout:25];way["highway"~"^(' + hw + ')$"](' + (b[1]-pad) + ',' + (b[0]-pad) + ',' + (b[3]+pad) + ',' + (b[2]+pad) + ');out geom;';
-  try {
-    const j = await overpass(q);
-    const cands = (j.elements||[]).filter(w => w.geometry && w.geometry.length > 1).map(w => {
-      const line = w.geometry.map(g => [g.lon, g.lat]); const r = roadToPolygonNearest(line, p.ring);
-      const t = w.tags || {}; return { d: r.d, lon: r.lon, lat: r.lat, name: t.name || t.ref || '(無名道路)', cls: t.highway };
-    }).sort((a, b) => a.d - b.d);
-    const uniq = []; cands.forEach(c => { if (uniq.length < 4 && !uniq.some(u => Math.hypot(u.lon-c.lon, u.lat-c.lat) < 0.0001 && u.name === c.name)) uniq.push(c); });
-    if (!uniq.length) { $('sheetRoad').innerHTML = '<button class="close" id="rClose">✕</button><h3>附近 400 公尺內查不到道路</h3><div class="meta">可到 ⚙ 設定勾選「包含小路」再試，或回到田區選單用「在地圖上自己點選導航點」。</div>'; $('rClose').onclick = () => $('sheetRoad').style.display = 'none'; return; }
-    const clsName = { trunk:'快速道路', primary:'主要道路', secondary:'縣道級', tertiary:'鄉道級', unclassified:'一般道路', residential:'住宅區道路', living_street:'生活道路', service:'小路', track:'農路' };
-    let h = '<button class="close" id="rClose">✕</button><h3>' + esc(nameOf(p)) + ' 附近的道路</h3><div class="meta">依離田區邊界的距離排序。選一條，在道路上離田最近的那一點顯示路線（會記住這個點）。</div>';
-    uniq.forEach((c, i) => { h += '<div class="cand"><div><div class="c1">' + esc(c.name) + '</div><div class="c2">' + esc(clsName[c.cls] || c.cls) + ' ・ 離田區約 ' + Math.round(c.d) + ' 公尺</div></div><span style="white-space:nowrap"><button class="btn pri sm" data-k="' + i + '">路線</button> <button class="btn sm" data-g="' + i + '">Google</button></span></div>'; });
-    $('sheetRoad').innerHTML = h; $('rClose').onclick = () => $('sheetRoad').style.display = 'none';
-    $('sheetRoad').querySelectorAll('[data-k]').forEach(btn => btn.onclick = () => { const c = uniq[+btn.getAttribute('data-k')]; navPts[id] = [c.lon, c.lat]; LS.set('navpt', navPts); $('sheetRoad').style.display = 'none'; setDest(c.lon, c.lat, nameOf(p) + ' 停靠點（' + c.name + '）'); });
-    $('sheetRoad').querySelectorAll('[data-g]').forEach(btn => btn.onclick = () => { const c = uniq[+btn.getAttribute('data-g')]; navPts[id] = [c.lon, c.lat]; LS.set('navpt', navPts); openGoogle(navPts[id]); });
-  } catch (e) {
-    $('sheetRoad').innerHTML = '<button class="close" id="rClose">✕</button><h3>查詢道路失敗</h3><div class="meta">' + esc(e.message) + '。也可改用「在地圖上自己點選導航點」。</div>';
-    $('rClose').onclick = () => $('sheetRoad').style.display = 'none';
-  }
-}
 function dropPin(ll){
   if (!pinMarker) pinMarker = new maplibregl.Marker({ color: '#e53935' });
   pinMarker.setLngLat([ll.lng, ll.lat]).addTo(map);
@@ -744,168 +704,88 @@ async function fetchRoute(force){
     toast('路線查詢失敗（' + (e.name === 'AbortError' ? '逾時' : e.message) + '），可按 Google 改用 Google 地圖導航', 5000);
   }
 }
-/* ---------- 巡田路線規劃（農田在左側 / 最短）---------- */
-let roadRaw = null, planState = null, planMarkers = [], planBusy = false;
-function pkey(lon, lat){ return lon.toFixed(6) + ',' + lat.toFixed(6); }
-function ptSeg(px, py, A, B){
-  const dx = B.x - A.x, dy = B.y - A.y, l2 = dx * dx + dy * dy;
-  let t = l2 ? ((px - A.x) * dx + (py - A.y) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
-  const x = A.x + t * dx, y = A.y + t * dy; return { d: Math.hypot(px - x, py - y), x, y };
+/* ---------- 巡田路線規劃：全部用路線服務（OSRM），跟圖釘路線同一個服務 ---------- */
+//PLAN_BEGIN
+const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
+async function osrmRoute(pts, extra){
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch(OSRM + pts.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(';') + '?' + extra, { signal: ctl.signal });
+    let j; try { j = await r.json(); } catch (x) { throw new Error('路線服務忙線（' + r.status + '），請稍後再按一次'); }
+    if (j.code !== 'Ok') { const e = new Error('路線服務：' + (j.message || j.code)); e.code = j.code; throw e; }
+    return j;
+  } catch (e) { if (e.name === 'AbortError') throw new Error('路線服務逾時，請再按一次'); if (e.name === 'TypeError') throw new Error('連不上路線服務，請確認網路'); throw e; }
+  finally { clearTimeout(to); }
 }
-function buildNet(els, svcOK, lat0, lon0){
-  const kx = mPerLon(lat0), idx = new Map(), nodes = [], adj = [], segs = [];
-  const nid = (lon, lat) => { const k = pkey(lon, lat); let i = idx.get(k); if (i === undefined) { i = nodes.length; idx.set(k, i); nodes.push({ lon, lat, x: (lon - lon0) * kx, y: (lat - lat0) * R_LAT }); adj.push([]); } return i; };
-  els.forEach((w, wi) => {
-    if (w.type !== 'way' || !w.geometry || w.geometry.length < 2) return;
-    const t = w.tags || {}, hw = t.highway || '';
-    if (!svcOK && (hw === 'service' || hw === 'track')) return;
-    if (t.access === 'no' || t.access === 'private' || t.motor_vehicle === 'no' || t.vehicle === 'no') return;
-    let one = 0; const ow = t.oneway;
-    if (ow === 'yes' || ow === 'true' || ow === '1') one = 1; else if (ow === '-1' || ow === 'reverse') one = -1;
-    if (t.junction === 'roundabout' && !one) one = 1;
-    for (let i = 0; i < w.geometry.length - 1; i++) {
-      const a = nid(w.geometry[i].lon, w.geometry[i].lat), b = nid(w.geometry[i + 1].lon, w.geometry[i + 1].lat);
-      if (a === b) continue;
-      const len = Math.hypot(nodes[a].x - nodes[b].x, nodes[a].y - nodes[b].y), si = segs.length;
-      segs.push({ a, b, len, one, wi, name: t.name || '' });
-      if (one >= 0) adj[a].push({ to: b, len });
-      if (one <= 0) adj[b].push({ to: a, len });
+const mDist = (a, b) => Math.hypot((a[0] - b[0]) * mPerLon(a[1]), (a[1] - b[1]) * R_LAT);
+// 田區邊界上的取樣點：最長的幾條邊的中點
+function edgePoints(ring, k){
+  const E = [];
+  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length], L = mDist(a, b); if (L > 1) E.push({ L, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }); }
+  E.sort((x, y) => y.L - x.L);
+  const out = E.slice(0, k).map(e => e.m);
+  return out.length ? out : [ring[0]];
+}
+// 站點排序（直線距離）：最近鄰 + 2-opt / or-opt
+function orderStops(start, S, budget){
+  const rest = S.slice(), seq = []; let cur = start;
+  while (rest.length) { let bi = 0, bd = Infinity; rest.forEach((s, i) => { const d = mDist(cur, s.loc); if (d < bd) { bd = d; bi = i; } }); const s = rest.splice(bi, 1)[0]; seq.push(s); cur = s.loc; }
+  const P = i => i < 0 ? start : seq[i].loc, t0 = Date.now(); let better = true;
+  while (better && Date.now() - t0 < budget) {
+    better = false;
+    for (let i = 0; i < seq.length - 1; i++) for (let j = i + 1; j < seq.length; j++) {
+      const old = mDist(P(i - 1), P(i)) + (j + 1 < seq.length ? mDist(P(j), P(j + 1)) : 0);
+      const neu = mDist(P(i - 1), P(j)) + (j + 1 < seq.length ? mDist(P(i), P(j + 1)) : 0);
+      if (neu < old - 1) { seq.splice(i, j - i + 1, ...seq.slice(i, j + 1).reverse()); better = true; }
     }
-  });
-  // 連通分量（取最大者，避免孤立小路造成無法到達）
-  const par = nodes.map((_, i) => i); const find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
-  segs.forEach(s => { par[find(s.a)] = find(s.b); });
-  const cnt = new Map(); nodes.forEach((_, i) => { const r = find(i); cnt.set(r, (cnt.get(r) || 0) + 1); });
-  let main = -1, mx = 0; cnt.forEach((c, r) => { if (c > mx) { mx = c; main = r; } });
-  segs.forEach(s => { s.ok = find(s.a) === main; });
-  const mainNodes = []; nodes.forEach((n, i) => { if (find(i) === main) mainNodes.push(i); });
-  return { lat0, lon0, kx, nodes, adj, segs, mainNodes };
-}
-function dijkstra(net, src, dst){
-  const n = net.nodes.length, dist = new Float64Array(n).fill(Infinity), prevN = dst != null ? new Int32Array(n).fill(-1) : null;
-  const hd = [], hn = [];
-  const push = (d, v) => { let i = hd.length; hd.push(d); hn.push(v); while (i > 0) { const p = (i - 1) >> 1; if (hd[p] <= d) break; hd[i] = hd[p]; hn[i] = hn[p]; i = p; } hd[i] = d; hn[i] = v; };
-  const pop = () => { const d0 = hd[0], v0 = hn[0], d = hd.pop(), v = hn.pop(), m = hd.length; if (m > 0) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= m) break; if (c + 1 < m && hd[c + 1] < hd[c]) c++; if (hd[c] >= d) break; hd[i] = hd[c]; hn[i] = hn[c]; i = c; } hd[i] = d; hn[i] = v; } return [d0, v0]; };
-  dist[src] = 0; push(0, src);
-  while (hd.length) {
-    const [d, u] = pop(); if (d > dist[u]) continue; if (u === dst) break;
-    const E = net.adj[u];
-    for (let k = 0; k < E.length; k++) { const e = E[k], nd = d + e.len; if (nd < dist[e.to]) { dist[e.to] = nd; if (prevN) prevN[e.to] = u; push(nd, e.to); } }
-  }
-  return { dist, prevN };
-}
-function segCross(a, b, c, d){
-  const o = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
-}
-// 田區邊界到路段的最短距離（公尺）；兩者相交 = 0
-function ringSegDist(ring, A, B){
-  let m = Infinity;
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i], b = ring[(i + 1) % ring.length];
-    if (segCross(a, b, A, B)) return 0;
-    m = Math.min(m, ptSeg(a.x, a.y, A, B).d, ptSeg(A.x, A.y, a, b).d, ptSeg(B.x, B.y, a, b).d);
-  }
-  return m;
-}
-const TOUCH_M = 8; // 邊界離道路中心線這麼近，視為與道路相接（路寬一半＋圖資誤差）
-function matchParcels(net, plist, side){
-  const { nodes, segs, lat0, lon0, kx } = net, CS = 60, grid = new Map();
-  segs.forEach((s, si) => {
-    if (!s.ok) return; const A = nodes[s.a], B = nodes[s.b];
-    const x0 = Math.floor(Math.min(A.x, B.x) / CS), x1 = Math.floor(Math.max(A.x, B.x) / CS), y0 = Math.floor(Math.min(A.y, B.y) / CS), y1 = Math.floor(Math.max(A.y, B.y) / CS);
-    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const k = cx + ',' + cy; let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(si); }
-  });
-  const items = new Map(), unmatched = []; let rightCnt = 0;
-  plist.forEach(p => {
-    const toM = pt => ({ x: (pt[0] - lon0) * kx, y: (pt[1] - lat0) * R_LAT });
-    const ring = p.ring.map(toM), samples = [];
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i], b = ring[(i + 1) % ring.length], L = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.ceil(L / 4));
-      for (let k = 0; k < n; k++) samples.push({ x: a.x + (b.x - a.x) * k / n, y: a.y + (b.y - a.y) * k / n });
-    }
-    // 邊界附近的路段
-    const near = new Set();
-    samples.forEach(P => {
-      const cx = Math.floor(P.x / CS), cy = Math.floor(P.y / CS);
-      for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) { const arr = grid.get((cx + dx) + ',' + (cy + dy)); if (arr) arr.forEach(si => near.add(si)); }
-    });
-    let cands = [];
-    near.forEach(si => { const s = segs[si], d = ringSegDist(ring, nodes[s.a], nodes[s.b]); if (d <= 120) cands.push({ si, d, touch: 0 }); });
-    if (!cands.length) { unmatched.push(p); return; }
-    const min = Math.min(...cands.map(o => o.d)), limit = Math.max(TOUCH_M, min + 3);
-    cands = cands.filter(o => o.d <= limit); // 只留相接的路；都沒相接則只留最近的
-    // 相接長度：邊界上有多少點貼著這條路
-    const wayTouch = new Map();
-    cands.forEach(o => { const s = segs[o.si]; samples.forEach(P => { if (ptSeg(P.x, P.y, nodes[s.a], nodes[s.b]).d <= limit) o.touch++; }); wayTouch.set(s.wi, (wayTouch.get(s.wi) || 0) + o.touch); });
-    cands.sort((a, b) => wayTouch.get(segs[b.si].wi) - wayTouch.get(segs[a.si].wi) || b.touch - a.touch || a.d - b.d);
-    // 行車方向：整圈邊界偏在路的哪一側
-    const need = o => { const s = segs[o.si], A = nodes[s.a], B = nodes[s.b]; let c = 0; samples.forEach(P => { c += (B.x - A.x) * (P.y - A.y) - (B.y - A.y) * (P.x - A.x); }); return c >= 0 ? 1 : -1; };
-    const allowed = (s, dir) => s.one === 0 || s.one === dir;
-    let pick = null, dir = 0, right = false, free = false;
-    if (side === 'left') {
-      // 盡量左側：依相接長度順序，找任一條相接的路能讓田在左側；都不行才排右側
-      for (const o of cands) { const nd = need(o); if (allowed(segs[o.si], nd)) { pick = o; dir = nd; break; } }
-      if (!pick) { pick = cands[0]; const s = segs[pick.si]; dir = s.one !== 0 ? s.one : need(pick); right = true; }
-    } else { pick = cands[0]; const s = segs[pick.si], nd = need(pick); dir = allowed(s, nd) ? nd : s.one; free = s.one === 0; }
-    const key = pick.si + ':' + (free ? 0 : dir) + (right ? 'R' : '');
-    let it = items.get(key);
-    if (!it) { const s = segs[pick.si]; it = { si: pick.si, dir, free, right, parcels: [], len: s.len, name: s.name }; items.set(key, it); }
-    it.parcels.push(p); if (right) rightCnt++;
-  });
-  return { items: Array.from(items.values()), unmatched, rightCnt };
-}
-function planTour(net, items, startNode, budgetMs){
-  const segs = net.segs, dc = new Map(), D = n => { let a = dc.get(n); if (!a) { a = dijkstra(net, n).dist; dc.set(n, a); } return a; };
-  items.forEach(it => { const s = segs[it.si]; it.u = it.dir === 1 ? s.a : s.b; it.v = it.dir === 1 ? s.b : s.a; });
-  const rest = items.slice(), seq = [], unreach = [], t0 = Date.now(); let cur = startNode;
-  while (rest.length) {
-    const d = D(cur); let bi = -1, bc = Infinity, flip = false;
-    rest.forEach((it, i) => {
-      const c = d[it.u] + it.len; if (c < bc) { bc = c; bi = i; flip = false; }
-      if (it.free) { const c2 = d[it.v] + it.len; if (c2 < bc) { bc = c2; bi = i; flip = true; } }
-    });
-    if (bi < 0 || !isFinite(bc)) { rest.forEach(it => unreach.push(it)); break; }
-    const it = rest.splice(bi, 1)[0];
-    if (flip) { const t = it.u; it.u = it.v; it.v = t; }
-    seq.push(it); cur = it.v;
-  }
-  const S = [{ v: startNode, u: startNode, len: 0 }].concat(seq);
-  const C = (a, b) => D(a.v)[b.u];
-  // or-opt（保持每段行車方向不變）
-  let improved = true, pass = 0;
-  while (improved && pass < 30 && Date.now() - t0 < budgetMs) {
-    improved = false; pass++;
-    for (let L = 1; L <= 3 && !improved; L++) {
-      for (let i = 1; i + L - 1 < S.length && !improved; i++) {
-        const blk = S.slice(i, i + L), p = S[i - 1], nx = S[i + L], b0 = blk[0], bl = blk[L - 1];
-        const rg = C(p, b0) + (nx ? C(bl, nx) - C(p, nx) : 0);
-        if (!isFinite(rg)) continue;
-        const R = S.slice(0, i).concat(S.slice(i + L)); let bestJ = -1, bestC = rg - 1e-6;
-        for (let j = 0; j < R.length; j++) {
-          if (j === i - 1) continue;
-          const q = R[j], r = R[j + 1], c = C(q, b0) + (r ? C(bl, r) - C(q, r) : 0);
-          if (isFinite(c) && c < bestC) { bestC = c; bestJ = j; }
-        }
-        if (bestJ >= 0) { S.length = 0; const R2 = R.slice(0, bestJ + 1).concat(blk, R.slice(bestJ + 1)); R2.forEach(x => S.push(x)); improved = true; }
-      }
+    for (let i = 0; i < seq.length; i++) {
+      const s = seq[i], gain = mDist(P(i - 1), s.loc) + (i + 1 < seq.length ? mDist(s.loc, P(i + 1)) - mDist(P(i - 1), P(i + 1)) : 0);
+      let bj = null, bc = gain - 1;
+      for (let j = -1; j < seq.length; j++) { if (j === i || j === i - 1) continue; const c = mDist(P(j), s.loc) + (j + 1 < seq.length ? mDist(s.loc, P(j + 1)) - mDist(P(j), P(j + 1)) : 0); if (c < bc) { bc = c; bj = j; } }
+      if (bj !== null) { seq.splice(i, 1); seq.splice(bj < i ? bj + 1 : bj, 0, s); better = true; }
     }
   }
-  return { order: S.slice(1), unreach, D };
+  return seq;
 }
-function pathNodes(net, a, b){
-  if (a === b) return [a];
-  const { prevN } = dijkstra(net, a, b), out = []; let c = b; let g = 0;
-  while (c !== -1 && g++ < 200000) { out.push(c); if (c === a) break; c = prevN[c]; }
-  return out.reverse();
+async function planByOsrm(plist, pos, side){
+  const start = [pos.lon, pos.lat], MAXPT = 480;
+  if (plist.length > MAXPT) throw new Error('一次最多規劃 ' + MAXPT + ' 筆，請改選「畫面內」');
+  // 第 1 次查詢：邊界取樣點貼到道路上
+  const k = Math.max(1, Math.min(4, Math.floor(MAXPT / plist.length))), pts = [], own = [];
+  plist.forEach((p, i) => edgePoints(p.ring, k).forEach(pt => { pts.push(pt); own.push(i); }));
+  if (pts.length < 2) { pts.push(pts[0]); own.push(own[0]); }
+  const a = await osrmRoute(pts, 'overview=false');
+  // 每塊田取「離田區邊界最近」的那條路
+  const best = plist.map(() => null);
+  a.waypoints.forEach((w, n) => { const i = own[n], d = distToPolygon(w.location[0], w.location[1], plist[i].ring).d; if (!best[i] || d < best[i].d) best[i] = { d, loc: w.location, name: w.name || '' }; });
+  const unmatched = [], stops = [];
+  plist.forEach((p, i) => {
+    const b = best[i]; if (!b || b.d > 120) { unmatched.push(p); return; }
+    const c = p.ring.reduce((s, q) => [s[0] + q[0] / p.ring.length, s[1] + q[1] / p.ring.length], [0, 0]);
+    const head = (bearingTo(b.loc[1], b.loc[0], c[1], c[0]) + 90) % 360; // 往這個方向開，田在左側
+    const near = stops.find(s => mDist(s.loc, b.loc) < 30 && Math.abs(angDiff(s.head, head)) < 60);
+    if (near) near.parcels.push(p); else stops.push({ loc: b.loc, name: b.name, head, parcels: [p], right: false });
+  });
+  if (!stops.length) return { stops: [], coords: [], total: 0, unmatched };
+  const seq = orderStops(start, stops, 1500);
+  // 第 2 次查詢：照順序畫路線，指定經過每站時的行車方向
+  let useB = side === 'left', res = null;
+  const free = new Set();
+  for (let pass = 0; pass < 3; pass++) {
+    const extra = 'overview=full&geometries=geojson&continue_straight=false' + (useB ? '&bearings=;' + seq.map(s => free.has(s) ? '' : Math.round(s.head) % 360 + ',60').join(';') : '');
+    try { res = await osrmRoute([start].concat(seq.map(s => s.loc)), extra); }
+    catch (e) { if (useB && (e.code === 'NoRoute' || e.code === 'NoSegment')) { useB = false; seq.forEach(s => s.right = true); continue; } throw e; }
+    if (!useB) break;
+    // 指定方向後被貼到別條路（例如單行道方向不合）→ 該站不指定方向，標右側
+    let moved = 0; seq.forEach((s, i) => { if (!free.has(s) && mDist(res.waypoints[i + 1].location, s.loc) > 25) { free.add(s); s.right = true; moved++; } });
+    if (!moved) break;
+  }
+  const rt = res.routes[0]; let at = 0;
+  const out = seq.map((s, i) => { at += rt.legs[i].distance; return { s, at }; });
+  return { stops: out, coords: rt.geometry.coordinates, total: rt.distance, unmatched };
 }
-async function loadRoads(bb){
-  const m = 0.004, w = bb.w - m, s = bb.s - m, e = bb.e + m, n = bb.n + m;
-  if (roadRaw && roadRaw.w <= w + 1e-9 && roadRaw.s <= s + 1e-9 && roadRaw.e >= e - 1e-9 && roadRaw.n >= n - 1e-9) return roadRaw.els;
-  const q = '[out:json][timeout:40];way["highway"~"^(' + HWY + '|service|track)$"](' + s.toFixed(5) + ',' + w.toFixed(5) + ',' + n.toFixed(5) + ',' + e.toFixed(5) + ');out geom;';
-  const j = await overpass(q, 60000);
-  roadRaw = { w, s, e, n, els: j.elements || [] }; return roadRaw.els;
-}
+//PLAN_END
+let planState = null, planMarkers = [], planBusy = false;
 function clearPlan(){
   planState = null; planMarkers.forEach(m => m.remove()); planMarkers = [];
   ['plan', 'planreq'].forEach(k => { const src = map && map.getSource(k); if (src) src.setData({ type: 'FeatureCollection', features: [] }); });
@@ -917,32 +797,19 @@ async function runPlan(){
     const scope = parcels.filter(p => !p.done && (opts.planScope !== 'view' || inView(p)));
     if (!scope.length) { say2('這個範圍沒有剩餘田區。'); return; }
     const pos = lastFix ? { lon: lastFix.lon, lat: lastFix.lat } : { lon: map.getCenter().lng, lat: map.getCenter().lat };
-    const bb = { w: 180, s: 90, e: -180, n: -90 };
-    scope.forEach(p => p.ring.forEach(pt => { bb.w = Math.min(bb.w, pt[0]); bb.e = Math.max(bb.e, pt[0]); bb.s = Math.min(bb.s, pt[1]); bb.n = Math.max(bb.n, pt[1]); }));
-    bb.w = Math.min(bb.w, pos.lon); bb.e = Math.max(bb.e, pos.lon); bb.s = Math.min(bb.s, pos.lat); bb.n = Math.max(bb.n, pos.lat);
-    if ((bb.n - bb.s) > 0.25 || (bb.e - bb.w) > 0.25) { say2('範圍太大（超過約 25 公里），請改選「畫面內」，或先縮放到要巡的區域。'); return; }
-    say2('下載道路資料中…（範圍大時可能要 1 分鐘，請稍候）'); await new Promise(r => setTimeout(r, 30));
-    const els = await loadRoads(bb);
     say2('規劃中…（農田 ' + scope.length + ' 筆）'); await new Promise(r => setTimeout(r, 30));
-    const net = buildNet(els, opts.planSvc !== false, (bb.s + bb.n) / 2, (bb.w + bb.e) / 2);
-    if (!net.mainNodes.length) { say2('這一帶抓不到可行駛的道路資料。'); return; }
-    const m = matchParcels(net, scope, opts.planSide === 'any' ? 'any' : 'left');
-    if (!m.items.length) { say2('找不到田區附近的道路（距離超過 120 公尺）。'); return; }
-    const px = (pos.lon - net.lon0) * net.kx, py = (pos.lat - net.lat0) * R_LAT;
-    let sn = net.mainNodes[0], sd = Infinity; net.mainNodes.forEach(i => { const d = Math.hypot(net.nodes[i].x - px, net.nodes[i].y - py); if (d < sd) { sd = d; sn = i; } });
-    const tour = planTour(net, m.items, sn, 2500);
-    // 展開實際路線
-    const coords = [[pos.lon, pos.lat]]; let total = sd, prev = { v: sn };
-    const reqLines = [], stops = [];
-    tour.order.forEach((it, k) => {
-      const pn = pathNodes(net, prev.v, it.u); let hop = 0;
-      for (let i = 1; i < pn.length; i++) hop += Math.hypot(net.nodes[pn[i]].x - net.nodes[pn[i - 1]].x, net.nodes[pn[i]].y - net.nodes[pn[i - 1]].y);
-      pn.forEach(n => coords.push([net.nodes[n].lon, net.nodes[n].lat]));
-      const A = net.nodes[it.u], B = net.nodes[it.v];
-      coords.push([B.lon, B.lat]); reqLines.push([[A.lon, A.lat], [B.lon, B.lat]]);
-      total += hop + it.len; stops.push({ it, k: k + 1, at: total, mid: [(A.lon + B.lon) / 2, (A.lat + B.lat) / 2], start: [A.lon, A.lat] }); prev = it;
+    const side = opts.planSide === 'any' ? 'any' : 'left';
+    const res = await planByOsrm(scope, pos, side);
+    if (!res.stops.length) { say2('找不到田區附近的道路（距離超過 120 公尺）。'); return; }
+    const coords = res.coords, total = res.total, reqLines = [];
+    let rightCnt = 0;
+    const stops = res.stops.map((x, k) => {
+      const q = x.s, h = q.head * Math.PI / 180, dx = Math.sin(h) * 25 / mPerLon(q.loc[1]), dy = Math.cos(h) * 25 / R_LAT;
+      reqLines.push([[q.loc[0] - dx, q.loc[1] - dy], [q.loc[0] + dx, q.loc[1] + dy]]);
+      if (q.right) rightCnt += q.parcels.length;
+      return { it: { parcels: q.parcels, name: q.name, right: q.right }, k: k + 1, at: x.at, mid: q.loc, start: q.loc };
     });
-    planState = { stops, coords, total, unmatched: m.unmatched, unreach: tour.unreach, rightCnt: m.rightCnt, nParcels: scope.length, from: pos, side: opts.planSide === 'any' ? 'any' : 'left' };
+    planState = { stops, coords, total, unmatched: res.unmatched, unreach: [], rightCnt, nParcels: scope.length, from: pos, side };
     map.getSource('plan').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
     map.getSource('planreq').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: reqLines } });
     planMarkers.forEach(x => x.remove()); planMarkers = [];
@@ -981,12 +848,11 @@ function openPlan(){
   let h = '<button class="close" id="plCloseX">✕</button><h3>巡田路線規劃</h3><div class="meta">每次按「規劃」，都會從你現在的位置重新排，已完成的田區不會再排入。</div>';
   h += '<div class="opt"><span>範圍</span>' + sel('plScope', opts.planScope || 'all', [['all', '全部剩餘'], ['view', '畫面內']]) + '</div>';
   h += '<div class="opt"><span>拍照側</span>' + sel('plSide', opts.planSide || 'left', [['left', '農田在行車左側'], ['any', '不限（只求最短）']]) + '</div>';
-  h += '<div class="opt"><span>可走產業道路／農路</span><input type="checkbox" id="plSvc"' + (opts.planSvc !== false ? ' checked' : '') + '></div>';
   h += '<div class="row" style="margin:8px 0"><button class="btn pri" id="plRun">從目前位置規劃</button></div><div class="meta" id="planStatus"></div><div id="planResult"></div>';
   $('sheetRoad').innerHTML = h; openSheet('sheetRoad');
   $('plCloseX').onclick = () => $('sheetRoad').style.display = 'none';
-  const save = () => { opts.planScope = $('plScope').value; opts.planSide = $('plSide').value; opts.planSvc = $('plSvc').checked; saveOpts(); };
-  ['plScope', 'plSide', 'plSvc'].forEach(i => $(i).onchange = save);
+  const save = () => { opts.planScope = $('plScope').value; opts.planSide = $('plSide').value; saveOpts(); };
+  ['plScope', 'plSide'].forEach(i => $(i).onchange = save);
   $('plRun').onclick = () => { save(); runPlan(); };
   if (planState) renderPlanResult();
 }
@@ -1134,7 +1000,6 @@ function renderSettings(){
   h += '<div class="opt"><span>提醒距離（公尺）</span><span><input type="number" id="sd1" style="width:62px" value="' + opts.d1 + '"> <input type="number" id="sd2" style="width:62px" value="' + opts.d2 + '"> <input type="number" id="sd3" style="width:62px" value="' + opts.d3 + '"></span></div>';
   h += '<div class="opt"><span>到達田區自動標記完成</span><input type="checkbox" id="sAuto"' + (opts.autoDone ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>地圖上顯示已完成的田區</span><input type="checkbox" id="sShow"' + (opts.showDone ? ' checked' : '') + '></div>';
-  h += '<div class="opt"><span>找道路時包含小路（農路）</span><input type="checkbox" id="sSvc"' + (opts.svc ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>啟用指南針（停車時的方向）</span><button class="btn sm" id="sComp">啟用</button></div>';
   h += '<div class="opt"><span>測試語音</span><button class="btn sm" id="sSay">播放</button></div>';
   h += '<div class="opt"><span>清除所有完成紀錄</span><button class="btn sm ghost" id="sReset">清除</button></div>';
@@ -1150,7 +1015,6 @@ function renderSettings(){
   ['sd1','sd2','sd3'].forEach((id, i) => $(id).onchange = e => { const v = Math.max(20, Math.min(2000, +e.target.value || 100)); opts['d' + (i+1)] = v; saveOpts(); });
   $('sAuto').onchange = e => { opts.autoDone = e.target.checked; saveOpts(); };
   $('sShow').onchange = e => { opts.showDone = e.target.checked; saveOpts(); applyFilter(); updateLabels(); };
-  $('sSvc').onchange = e => { opts.svc = e.target.checked; saveOpts(); };
   $('sComp').onclick = enableCompass;
   $('sSay').onclick = () => { const v = opts.voice; opts.voice = true; say('前方右側 一百公尺，七星段 六七三號'); opts.voice = v; };
   $('sReset').onclick = () => { if (confirm('確定清除全部完成紀錄？')) { done = {}; LS.set('done', done); parcels.concat(noGeo).forEach(p => p.done = false); refreshAll(false); toast('已清除'); } };
@@ -1239,7 +1103,7 @@ function boot(){
 }
 let compassAsked = false;
 function enableCompassOnce(){ if (compassAsked) return; compassAsked = true; enableCompass(); }
-window.__nav = { runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
+window.__nav = { renderParcel, runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
 boot();
 })();
 </script>
