@@ -315,6 +315,9 @@ let parcels = [];      // {id,town,no,sub,farmer,area,ring,bbox,cen,done}
 let noGeo = [];        // 無座標
 let done = LS.get('done', {});
 let navPts = LS.get('navpt', {});
+let disabledRows = [], headers = [], sheetName = '耕地資料';
+const TPL_HEAD = ['縣市','鄉鎮市區','地段','地號','區號','分管','坵塊','此地為非農業用地的土地登記使用類別','土地類別','此地使用坵塊查詢','產銷履歷單位代碼','耕地面積','類型','農民名稱','地主名','地主聯絡電話','RFID碼','備註','停用','地圖資料'];
+function stripRaw(r){ return Object.assign({}, r, { '地圖資料': '' }); }
 const opts = Object.assign({ base: 'osm', voice: false, autoDone: false, showDone: false, headUp: true, autoZoom: true, svc: false,
   d1: 300, d2: 150, d3: 60 }, LS.get('opts', {}));
 let selId = null, follow = true, lastUserZoom = 0;
@@ -333,18 +336,18 @@ function openSheet(id){ closeSheets(id); $(id).style.display='block'; }
 
 /* ---------- 資料匯入 ---------- */
 function rowsToParcels(rows){
-  const seen = {}; const out = []; const ng = [];
+  const seen = {}; const out = []; const ng = []; const dis = [];
   rows.forEach(r => {
-    if (String(r['停用']||'').trim() === '是') return;
+    if (String(r['停用']||'').trim() === '是') { dis.push(r); return; }
     const town = String(r['地段']||'').trim(), noRaw = String(r['地號']||'').trim();
     if (!town && !noRaw) return;
     const sub = String(r['區號']||'').trim(), farmer = String(r['農民名稱']||'').trim();
     const k = [town, noRaw, sub, farmer].join('|'); seen[k] = (seen[k]||0) + 1;
-    const p = { id: k + '|' + seen[k], town, noRaw, no: shortNo(noRaw), sub, farmer, area: r['耕地面積'], twn: String(r['鄉鎮市區']||'').trim(), raw: String(r['地圖資料']||'') };
+    const p = { id: k + '|' + seen[k], town, noRaw, no: shortNo(noRaw), sub, farmer, area: r['耕地面積'], twn: String(r['鄉鎮市區']||'').trim(), raw: String(r['地圖資料']||''), row: r };
     const ring = parseRing(p.raw);
     if (ring) { p.ring = ring; p.bbox = ringBBox(ring); p.cen = innerPoint(ring); out.push(p); } else ng.push(p);
   });
-  return { ok: out, ng };
+  return { ok: out, ng, dis };
 }
 function applyData(list, ng){
   parcels = list; noGeo = ng;
@@ -352,12 +355,13 @@ function applyData(list, ng){
   noGeo.forEach(p => p.done = !!done[p.id]);
 }
 function persistData(){
-  LS.set('data', { parcels: parcels.map(p=>({town:p.town,noRaw:p.noRaw,sub:p.sub,farmer:p.farmer,area:p.area,twn:p.twn,raw:p.raw,id:p.id})),
-                   noGeo: noGeo.map(p=>({town:p.town,noRaw:p.noRaw,sub:p.sub,farmer:p.farmer,area:p.area,twn:p.twn,raw:'',id:p.id})) });
+  const sv = (p, withRaw) => ({ town:p.town, noRaw:p.noRaw, sub:p.sub, farmer:p.farmer, area:p.area, twn:p.twn, raw: withRaw ? p.raw : '', id:p.id, row: stripRaw(p.row || {}) });
+  LS.set('data', { parcels: parcels.map(p => sv(p, true)), noGeo: noGeo.map(p => sv(p, false)), dis: disabledRows.map(stripRaw), headers, sheetName });
 }
 function loadStored(){
   const d = LS.get('data', null); if (!d) return false;
   const re = x => { const p = Object.assign({}, x, { no: shortNo(x.noRaw) }); const ring = parseRing(x.raw); if (ring){ p.ring=ring; p.bbox=ringBBox(ring); p.cen=innerPoint(ring);} return p; };
+  disabledRows = d.dis || []; headers = d.headers || []; sheetName = d.sheetName || sheetName;
   applyData(d.parcels.map(re), (d.noGeo||[]).map(re)); return parcels.length + noGeo.length > 0;
 }
 function importFile(file){
@@ -370,7 +374,9 @@ function importFile(file){
       const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
       if (!rows.length || !('地段' in rows[0]) || !('地號' in rows[0])) { toast('找不到「地段」「地號」欄位，請確認是農務E把抓匯出的耕地資料', 5000); return; }
       const oldIds = new Set(parcels.concat(noGeo).map(p => p.id));
-      const { ok, ng } = rowsToParcels(rows);
+      const { ok, ng, dis } = rowsToParcels(rows);
+      disabledRows = dis; sheetName = wb.SheetNames[0];
+      try { const hr = XLSX.utils.sheet_to_json(ws, { header: 1 })[0]; headers = (hr && hr.length) ? hr.map(String) : TPL_HEAD; } catch (e) { headers = TPL_HEAD; }
       const newIds = new Set(ok.concat(ng).map(p => p.id));
       let added = 0, removed = 0, kept = 0;
       newIds.forEach(i => { if (!oldIds.has(i)) added++; });
@@ -755,6 +761,8 @@ function renderSettings(){
   const s = $('sheetSet');
   let h = '<button class="close" id="sClose">✕</button><h3>設定</h3>';
   h += '<div class="opt"><span>資料：' + (parcels.length + noGeo.length) + ' 筆</span><button class="btn sm pri" id="sLoad">載入 / 更新 Excel</button></div>';
+  h += '<div class="opt"><span>待在網站刪除的清單（' + parcels.concat(noGeo).filter(p => p.done).length + ' 筆）</span><button class="btn sm" id="sPend">查看</button></div>';
+  h += '<div class="opt"><span>匯出剩餘田區（可直接匯入農務E把抓）</span><button class="btn sm" id="sExp">匯出</button></div>';
   h += '<div class="opt"><span>底圖</span><select id="sBase">' + Object.keys(BASES).map(k => '<option value="' + k + '"' + (opts.base === k ? ' selected' : '') + '>' + BASES[k].name + '</option>').join('') + '</select></div>';
   h += '<div class="opt"><span>行車方向朝上</span><input type="checkbox" id="sHead"' + (opts.headUp ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>車速快時自動拉遠地圖</span><input type="checkbox" id="sAZ"' + (opts.autoZoom ? ' checked' : '') + '></div>';
@@ -769,6 +777,8 @@ function renderSettings(){
   s.innerHTML = h; openSheet('sheetSet');
   $('sClose').onclick = () => s.style.display = 'none';
   $('sLoad').onclick = () => $('file').click();
+  $('sPend').onclick = renderPending;
+  $('sExp').onclick = exportRemaining;
   $('sBase').onchange = e => setBase(e.target.value);
   $('sHead').onchange = e => { opts.headUp = e.target.checked; saveOpts(); if (!opts.headUp) map.easeTo({ bearing: 0 }); };
   $('sAZ').onchange = e => { opts.autoZoom = e.target.checked; saveOpts(); };
@@ -782,6 +792,33 @@ function renderSettings(){
   $('sReset').onclick = () => { if (confirm('確定清除全部完成紀錄？')) { done = {}; LS.set('done', done); parcels.concat(noGeo).forEach(p => p.done = false); refreshAll(false); toast('已清除'); } };
 }
 
+function stamp(){ const d = new Date(), z = n => String(n).padStart(2,'0'); return d.getFullYear() + z(d.getMonth()+1) + z(d.getDate()) + '-' + z(d.getHours()) + z(d.getMinutes()); }
+function exportRemaining(){
+  const remain = parcels.concat(noGeo).filter(p => !p.done);
+  if (!remain.length && !disabledRows.length) { toast('沒有剩餘田區可匯出'); return; }
+  const H = headers.length ? headers : TPL_HEAD;
+  const rows = remain.map(p => p.row).concat(disabledRows);
+  const aoa = [H].concat(rows.map(r => H.map(h => h === '地圖資料' ? '' : (r[h] == null ? '' : r[h]))));
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, String(sheetName).slice(0, 31));
+  const name = '匯入用_剩餘田區_' + stamp() + '.xlsx';
+  try { XLSX.writeFile(wb, name); toast('已匯出 ' + remain.length + ' 筆：' + name, 5000); } catch (e) { toast('匯出失敗：' + e.message, 5000); }
+}
+function renderPending(){
+  const list = parcels.concat(noGeo).filter(p => p.done);
+  let h = '<button class="close" id="pdClose">✕</button><h3>待在網站刪除的田區（' + list.length + ' 筆）</h3><div class="meta">這些田區你在工具裡標了完成。到農務E把抓網站刪除後，重新匯出 Excel 再載入，工具會自動清掉這份清單。</div>';
+  if (list.length) {
+    h += '<div class="row" style="margin-bottom:8px"><button class="btn pri sm" id="pdCopy">複製清單</button></div><table><tr><th>地段</th><th>地號</th><th>農友</th></tr>';
+    list.forEach(p => { h += '<tr><td>' + esc(p.town) + '</td><td>' + esc(p.noRaw) + (p.sub ? '<br><small>' + esc(p.sub) + '</small>' : '') + '</td><td>' + esc(p.farmer) + '</td></tr>'; });
+    h += '</table>';
+  } else h += '<div class="meta">目前沒有。</div>';
+  $('sheetRoad').innerHTML = h; openSheet('sheetRoad');
+  $('pdClose').onclick = () => $('sheetRoad').style.display = 'none';
+  if (list.length) $('pdCopy').onclick = () => {
+    const txt = list.map(p => [p.town, p.noRaw, p.sub, p.farmer].filter(Boolean).join(' ')).join('\n');
+    try { navigator.clipboard.writeText(txt).then(() => toast('已複製 ' + list.length + ' 筆'), () => toast('無法複製，請手動選取')); } catch (e) { toast('無法複製，請手動選取'); }
+  };
+}
 function boot(){
   initMap();
   $('btnSet').onclick = e => { e.stopPropagation(); renderSettings(); };
@@ -799,7 +836,7 @@ function boot(){
 }
 let compassAsked = false;
 function enableCompassOnce(){ if (compassAsked) return; compassAsked = true; enableCompass(); }
-window.__nav = { get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ selId, follow, bearingCur, curSpeed, lastStats }) };
+window.__nav = { get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ selId, follow, bearingCur, curSpeed, lastStats }) };
 boot();
 })();
 </script>
