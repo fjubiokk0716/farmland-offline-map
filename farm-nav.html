@@ -738,6 +738,24 @@ function edgePoints(ring, k){
   const out = E.slice(0, k).map(e => e.m);
   return out.length ? out : [ring[0]];
 }
+// 邊界相距 10 公尺內視為連在一起；整群最大約 250 公尺，避免一長串併成一站
+const JOIN_M = 10, GROUP_M = 250;
+function clusterParcels(list){
+  const par = list.map((_, i) => i), find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const box = list.map(p => ringBBox(p.ring)), group = box.map(b => b.slice());
+  const near = (a, b) => a.some(q => distToPolygon(q[0], q[1], b).d <= JOIN_M);
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const A = box[i], B = box[j], mx = JOIN_M / mPerLon(A[1]), my = JOIN_M / R_LAT;
+    if (A[0] - mx > B[2] || B[0] - mx > A[2] || A[1] - my > B[3] || B[1] - my > A[3]) continue;
+    const ri = find(i), rj = find(j); if (ri === rj) continue;
+    if (!near(list[i].ring, list[j].ring) && !near(list[j].ring, list[i].ring)) continue;
+    const g = group[ri], h = group[rj], u = [Math.min(g[0], h[0]), Math.min(g[1], h[1]), Math.max(g[2], h[2]), Math.max(g[3], h[3])];
+    if (mDist([u[0], u[1]], [u[2], u[3]]) > GROUP_M) continue;
+    par[rj] = ri; group[ri] = u;
+  }
+  const out = new Map(); list.forEach((_, i) => { const r = find(i); if (!out.has(r)) out.set(r, []); out.get(r).push(i); });
+  return Array.from(out.values());
+}
 // 站點排序（直線距離）：最近鄰 + 2-opt / or-opt
 function orderStops(start, S, budget){
   const rest = S.slice(), seq = []; let cur = start;
@@ -782,13 +800,19 @@ async function planByOsrm(plist, pos, side, firstId){
   // 每塊田取「離田區邊界最近」的那條路
   const best = plist.map(() => null);
   a.waypoints.forEach((w, n) => { const i = own[n], d = distToPolygon(w.location[0], w.location[1], plist[i].ring).d; if (!best[i] || d < best[i].d) best[i] = { d, loc: w.location, name: w.name || '' }; });
+  // 連在一起的地號合成一站
   const unmatched = [], stops = [];
-  plist.forEach((p, i) => {
-    const b = best[i]; if (!b || b.d > 120) { unmatched.push(p); return; }
-    const c = p.ring.reduce((s, q) => [s[0] + q[0] / p.ring.length, s[1] + q[1] / p.ring.length], [0, 0]);
+  clusterParcels(plist).forEach(idx => {
+    const cand = idx.map(i => best[i]).filter(b => b && b.d <= 120);
+    if (!cand.length) { idx.forEach(i => unmatched.push(plist[i])); return; }
+    // 停靠點取「離整群田區邊界最近」的那個路上點
+    let b = null, bs = Infinity;
+    cand.forEach(c => { const sum = idx.reduce((a, i) => a + distToPolygon(c.loc[0], c.loc[1], plist[i].ring).d, 0); if (sum < bs) { bs = sum; b = c; } });
+    const members = idx.map(i => plist[i]), c = [0, 0];
+    members.forEach(p => p.ring.forEach(q => { c[0] += q[0] / p.ring.length / members.length; c[1] += q[1] / p.ring.length / members.length; }));
     const head = (bearingTo(b.loc[1], b.loc[0], c[1], c[0]) + 90) % 360; // 往這個方向開，田在左側
     const near = stops.find(s => mDist(s.loc, b.loc) < 30 && Math.abs(angDiff(s.head, head)) < 60);
-    if (near) near.parcels.push(p); else stops.push({ loc: b.loc, name: b.name, head, parcels: [p], right: false });
+    if (near) near.parcels.push(...members); else stops.push({ loc: b.loc, name: b.name, head, parcels: members, right: false });
   });
   if (!stops.length) return { stops: [], coords: [], total: 0, unmatched, later };
   // 指定「先去這站」時，該站排第一，其餘從那裡接著排
@@ -875,9 +899,9 @@ function setStopDest(s, show){
 function showStop(k){
   const s = planState && planState.stops[k - 1]; if (!s) return;
   const ps = s.it.parcels;
-  let h = '<button class="close" id="skClose">✕</button><h3>第 ' + s.k + ' 站' + (s.it.right ? ' ⚠右側' : '') + '</h3><div class="meta">' + ps.map(p => esc(nameOf(p) + (p.farmer ? '（' + p.farmer + '）' : ''))).join('、') + '</div>';
+  let h = '<button class="close" id="skClose">✕</button><h3>第 ' + s.k + ' 站' + (s.it.right ? ' ⚠右側' : '') + '</h3><div class="meta">' + Array.from(new Set(ps.map(p => esc(nameOf(p) + (p.farmer ? '（' + p.farmer + '）' : ''))))).join('、') + '</div>';
   h += '<div class="grid"><button class="btn pri" id="skFirst" style="grid-column:1/3">先去這站（其餘接著排）</button>';
-  ps.slice(0, 6).forEach((p, i) => { h += '<button class="btn ghost sm full" data-p="' + i + '">' + esc(nameOf(p)) + ' 的選單（標記完成）</button>'; });
+  ps.forEach((p, i) => { h += '<button class="btn ghost sm full" data-p="' + i + '">' + esc(nameOf(p)) + ' 的選單（標記完成）</button>'; });
   h += '</div>';
   $('sheetRoad').innerHTML = h; openSheet('sheetRoad');
   $('skClose').onclick = () => $('sheetRoad').style.display = 'none';
