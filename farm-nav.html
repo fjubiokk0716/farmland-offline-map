@@ -64,6 +64,7 @@ tr.link{cursor:pointer}
 .toast{pointer-events:auto;position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 130px);background:rgba(0,0,0,.85);color:#fff;border-radius:20px;padding:8px 14px;font-size:14px;z-index:9;display:none;max-width:90%;text-align:center}
 .tip{font-size:15px;color:#222}.tiprow{padding:6px 2px;border-bottom:1px solid #ddd}.tiprow:last-of-type{border:0}.tiprow small{color:#666}.tiprow div{color:#555;font-size:13px}.tipmore{font-size:12px;color:#888;padding-top:4px}
 .maplibregl-popup-content{padding:8px 12px;border-radius:10px}
+.pmk.next{background:#ffc400;color:#000;width:30px;height:30px;line-height:26px;font-size:13px}
 .pmk{box-sizing:border-box;width:24px;height:24px;line-height:20px;text-align:center;border-radius:50%;background:#00c853;color:#fff;border:2px solid #fff;font-size:11px;font-weight:700;overflow:hidden;pointer-events:none}
 .plist{max-height:34vh;overflow:auto}.prow{display:flex;gap:8px;align-items:center;padding:7px 2px;border-bottom:1px solid rgba(255,255,255,.12)}.prow b{min-width:26px;color:#00e676}.prow span{flex:1;font-size:14px}.prow small{color:#aaa}.prow em{color:#ffb74d;font-style:normal;font-size:12px}
 select{background:#37474f;color:#fff;border:0;border-radius:8px;padding:6px 8px;font-size:14px}
@@ -74,6 +75,7 @@ select{background:#37474f;color:#fff;border:0;border-radius:8px;padding:6px 8px;
 .routebar{margin-top:6px;background:rgba(21,101,192,.96);border-radius:12px;padding:8px 10px;box-shadow:0 2px 8px rgba(0,0,0,.4);display:none;align-items:center;gap:8px}
 .routebar .rb1{flex:1;min-width:0}
 .routebar .rb1 b{font-size:17px}
+.routebar .rb1 .rbT{font-size:20px;font-weight:700;color:#ffe082;white-space:normal;margin-bottom:2px}
 .routebar .rb1 div{font-size:12px;color:#d6e4f7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .welcome{position:absolute;inset:0;z-index:8;background:rgba(10,20,26,.92);display:none;align-items:center;justify-content:center;padding:20px}
 .welcome .card{background:var(--panel);border-radius:16px;padding:18px;max-width:420px;width:100%}
@@ -336,8 +338,9 @@ let disabledRows = [], headers = [], sheetName = '耕地資料';
 const TPL_HEAD = ['縣市','鄉鎮市區','地段','地號','區號','分管','坵塊','此地為非農業用地的土地登記使用類別','土地類別','此地使用坵塊查詢','產銷履歷單位代碼','耕地面積','類型','農民名稱','地主名','地主聯絡電話','RFID碼','備註','停用','地圖資料'];
 function stripRaw(r){ return Object.assign({}, r, { '地圖資料': '' }); }
 const opts = Object.assign({ base: 'osm', voice: false, autoDone: false, showDone: false, headUp: true, autoZoom: true, svc: false, planScope: 'all', planSide: 'left', planSvc: true,
-  d1: 300, d2: 150, d3: 60 }, LS.get('opts', {}));
+  d1: 300, d2: 150, d3: 60, avoidU: true }, LS.get('opts', {}));
 let selId = null, follow = true, lastUserZoom = 0, gestureActive = false, manualZoom = false;
+let routeData = null, turnInfo = null, noRerouteUntil = 0;
 let dest = null, routeInfo = null, lastRouteAt = 0, lastRouteFrom = null, pinMarker = null, lpTimer = null, lpStart = null, suppressClickUntil = 0;
 let lastFix = null, disp = null, prevFix = null, curSpeed = 0, headingGPS = null, headingCompass = null, bearingCur = 0, zoomCur = null;
 let mapReady = false, map, meMarker, meEl, labelMarkers = new Map(), tileErr = 0, tileErrToastAt = 0;
@@ -422,12 +425,136 @@ const BASES = {
   photo: { name: '國土測繪中心 正射影像', tiles: ['https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/{z}/{y}/{x}'], max: 19, attr: '© 內政部國土測繪中心' },
   esri:  { name: 'Esri 衛星影像', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], max: 19, attr: '© Esri' }
 };
+/* ---------- 離線地圖（圖磚存 IndexedDB；沒存的才連網） ---------- */
+const OFF = { db: null, dl: null };
+function idb(){ return OFF.db || (OFF.db = new Promise((res, rej) => { try { const r = indexedDB.open('agnav1-tiles', 1); r.onupgradeneeded = () => { r.result.createObjectStore('tiles'); r.result.createObjectStore('packs'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } })); }
+function idbReq(store, mode, fn){ return idb().then(db => new Promise((res, rej) => { const t = db.transaction(store, mode), q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error); })); }
+const tKey = (b, z, x, y) => b + '/' + z + '/' + x + '/' + y;
+const tUrl = (b, z, x, y) => BASES[b].tiles[0].replace('{z}', z).replace('{x}', x).replace('{y}', y);
+function getTile(b, z, x, y){ return idbReq('tiles', 'readonly', s => s.get(tKey(b, z, x, y))).catch(() => null); }
+// 該張沒存、又連不上網：拿上層已存的圖磚放大代替（模糊但看得到位置）
+async function parentTile(b, z, x, y){
+  for (let k = 1; k <= 4 && z - k >= 0; k++) {
+    const buf = await getTile(b, z - k, x >> k, y >> k); if (!buf) continue;
+    try {
+      const bmp = await createImageBitmap(new Blob([buf])), sub = bmp.width / (1 << k), cv = new OffscreenCanvas(256, 256);
+      cv.getContext('2d').drawImage(bmp, (x - ((x >> k) << k)) * sub, (y - ((y >> k) << k)) * sub, sub, sub, 0, 0, 256, 256);
+      return await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer();
+    } catch (e) { return null; }
+  }
+  return null;
+}
+if (window.maplibregl && maplibregl.addProtocol) maplibregl.addProtocol('offtile', async (params, abort) => {
+  const m = /^offtile:\/\/(\w+)\/(\d+)\/(\d+)\/(\d+)/.exec(params.url), b = m[1], z = +m[2], x = +m[3], y = +m[4];
+  const hit = await getTile(b, z, x, y); if (hit) return { data: hit };
+  try {
+    const r = await fetch(tUrl(b, z, x, y), { signal: abort && abort.signal });
+    if (!r.ok) throw new Error('tile ' + r.status);
+    return { data: await r.arrayBuffer() };
+  } catch (e) {
+    if (abort && abort.signal && abort.signal.aborted) throw e;
+    const up = await parentTile(b, z, x, y); if (up) return { data: up };
+    throw e;
+  }
+});
+const lon2x = (lon, z) => Math.floor((lon + 180) / 360 * (1 << z));
+const lat2y = (lat, z) => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * (1 << z)); };
+function tileList(bb, z0, z1){
+  const L = [];
+  for (let z = z0; z <= z1; z++) { const x0 = lon2x(bb[0], z), x1 = lon2x(bb[2], z), y0 = lat2y(bb[3], z), y1 = lat2y(bb[1], z); for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) L.push([z, x, y]); }
+  return L;
+}
+const TILE_KB = { osm: 14, emap: 20, photo: 30, esri: 30 };
+function scopeBBox(scope){
+  let bb = null;
+  if (scope === 'view') { const a = map.getBounds().toArray(); return [a[0][0], a[0][1], a[1][0], a[1][1]]; }
+  const list = scope === 'all' ? parcels : scope === 'rem' ? parcels.filter(p => !p.done) : parcels.filter(p => p.town === scope.slice(2));
+  list.forEach(p => { const q = p.bbox; if (!bb) bb = q.slice(); else { bb[0] = Math.min(bb[0], q[0]); bb[1] = Math.min(bb[1], q[1]); bb[2] = Math.max(bb[2], q[2]); bb[3] = Math.max(bb[3], q[3]); } });
+  if (!bb) return null;
+  const dy = 300 / R_LAT, dx = 300 / mPerLon((bb[1] + bb[3]) / 2); // 外擴 300 公尺
+  return [bb[0] - dx, bb[1] - dy, bb[2] + dx, bb[3] + dy];
+}
+async function runDownload(base, bb, z0, z1, name){
+  const L = tileList(bb, z0, z1), dl = OFF.dl = { stop: false, done: 0, fail: 0, total: L.length, bytes: 0 };
+  let i = 0;
+  const worker = async () => {
+    while (!dl.stop) {
+      const k = i++; if (k >= L.length) return; const [z, x, y] = L[k];
+      let ok = false;
+      for (let a = 0; a < 2 && !ok && !dl.stop; a++) {
+        try {
+          if (!(await getTile(base, z, x, y))) {
+            const r = await fetch(tUrl(base, z, x, y)); if (!r.ok) throw new Error(r.status);
+            const buf = await r.arrayBuffer(); await idbReq('tiles', 'readwrite', s => s.put(buf, tKey(base, z, x, y))); dl.bytes += buf.byteLength;
+          }
+          ok = true;
+        } catch (e) { await new Promise(r => setTimeout(r, 400)); }
+      }
+      if (ok) dl.done++; else dl.fail++;
+      updateDlUI();
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const id = String(Date.now());
+  if (dl.done) await idbReq('packs', 'readwrite', s => s.put({ id, name, base, z0, z1, bb, n: L.length, done: dl.done, fail: dl.fail, bytes: dl.bytes, partial: dl.stop || dl.fail > 0, at: Date.now() }, id));
+  OFF.dl = null;
+  toast(dl.stop ? '已停止，已存 ' + dl.done + ' 張' : '離線地圖下載完成：' + dl.done + ' 張' + (dl.fail ? '，失敗 ' + dl.fail + ' 張' : ''), 4500);
+  if ($('offBox')) renderOffline();
+}
+function updateDlUI(){
+  const d = OFF.dl, el = $('dlProg'); if (!d || !el) return;
+  el.textContent = '下載中 ' + (d.done + d.fail) + ' / ' + d.total + '（約 ' + (d.bytes / 1048576).toFixed(1) + ' MB）' + (d.fail ? '，失敗 ' + d.fail : '');
+}
+async function deletePack(id){
+  const all = await idbReq('packs', 'readonly', s => s.getAll()), pk = all.find(p => p.id === id); if (!pk) return;
+  const keep = new Set(); // 別的下載包也用到的圖磚不刪
+  all.filter(p => p.id !== id && p.base === pk.base).forEach(p => tileList(p.bb, p.z0, p.z1).forEach(q => keep.add(tKey(p.base, q[0], q[1], q[2]))));
+  const mine = tileList(pk.bb, pk.z0, pk.z1).map(q => tKey(pk.base, q[0], q[1], q[2])).filter(k => !keep.has(k));
+  await idbReq('tiles', 'readwrite', s => { mine.forEach(k => s.delete(k)); });
+  await idbReq('packs', 'readwrite', s => s.delete(id));
+}
+function offEstimate(){
+  const bb = scopeBBox($('offScope').value); if (!bb) { $('offEst').textContent = '沒有可下載的範圍（請先載入田區）'; $('offGo').disabled = true; return null; }
+  const z1 = +$('offZ').value, b = $('offBase').value, n = tileList(bb, 10, z1).length;
+  $('offEst').textContent = '約 ' + n + ' 張、' + Math.max(0.1, n * TILE_KB[b] / 1024).toFixed(1) + ' MB';
+  $('offGo').disabled = false; return { bb, z1, b, n };
+}
+async function renderOffline(){
+  const s = $('sheetRoad'), towns = Array.from(new Set(parcels.map(p => p.town))).sort(), dl = OFF.dl;
+  let packs = []; try { packs = await idbReq('packs', 'readonly', q => q.getAll()); } catch (e) {}
+  let h = '<div id="offBox"></div><button class="close" id="offClose">✕</button><h3>離線地圖</h3><div class="meta">有網路時先下載，之後沒訊號也看得到底圖。GPS 定位不需要網路。只存低解析度，足以看清田區邊界和你的位置；放太大會變模糊但仍可用。</div>';
+  if (dl) {
+    h += '<div class="opt"><span id="dlProg"></span><button class="btn sm" id="offStop">停止</button></div>';
+  } else {
+    h += '<div class="opt"><span>範圍</span><select id="offScope"><option value="rem">剩餘未完成田區</option><option value="all">全部田區</option>' + towns.map(t => '<option value="t:' + esc(t) + '">地段：' + esc(t) + '</option>').join('') + '<option value="view">目前畫面</option></select></div>';
+    h += '<div class="opt"><span>底圖</span><select id="offBase">' + Object.keys(BASES).map(k => '<option value="' + k + '"' + (opts.base === k ? ' selected' : '') + '>' + BASES[k].name + '</option>').join('') + '</select></div>';
+    h += '<div class="opt"><span>清晰度</span><select id="offZ"><option value="15">粗略（省空間）</option><option value="16" selected>標準</option><option value="17">較細</option></select></div>';
+    h += '<div class="opt"><span id="offEst"></span><button class="btn sm pri" id="offGo">下載</button></div>';
+  }
+  h += '<h3 style="margin-top:14px">已下載</h3>';
+  h += packs.length ? packs.sort((a, b) => b.at - a.at).map(p => '<div class="opt"><span>' + esc(p.name) + '<br><small style="color:#a9bcc7">' + esc(BASES[p.base] ? BASES[p.base].name : p.base) + '・縮放 ' + p.z0 + '–' + p.z1 + '・' + p.done + ' 張・' + (p.bytes / 1048576).toFixed(1) + ' MB' + (p.partial ? '・不完整' : '') + '</small></span><button class="btn sm ghost" data-del="' + p.id + '">刪除</button></div>').join('') : '<div class="meta">還沒有下載任何離線地圖。</div>';
+  s.innerHTML = h; openSheet('sheetRoad');
+  $('offClose').onclick = () => s.style.display = 'none';
+  s.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (confirm('刪除這個離線地圖？')) { await deletePack(b.getAttribute('data-del')); renderOffline(); } });
+  if (dl) { $('offStop').onclick = () => { OFF.dl.stop = true; }; updateDlUI(); return; }
+  ['offScope', 'offBase', 'offZ'].forEach(id => $(id).onchange = offEstimate); offEstimate();
+  $('offGo').onclick = () => {
+    const e = offEstimate(); if (!e) return;
+    if (e.n > 6000) { alert('範圍太大（' + e.n + ' 張），請縮小範圍或降低清晰度'); return; }
+    if (e.b === 'osm' && e.n > 800 && !confirm('OpenStreetMap 官方圖磚不適合大量下載，建議改用國土測繪中心或 Esri。仍要繼續？')) return;
+    if (e.n > 1500 && !confirm('要下載 ' + e.n + ' 張，確定？')) return;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    const sel = $('offScope'), nm = sel.options[sel.selectedIndex].text;
+    runDownload(e.b, e.bb, 10, e.z1, nm); renderOffline();
+  };
+}
+
 function setBase(key){
   if (!BASES[key]) key = 'osm'; opts.base = key; saveOpts();
   const b = BASES[key];
   if (map.getLayer('base')) map.removeLayer('base');
   if (map.getSource('base')) map.removeSource('base');
-  map.addSource('base', { type: 'raster', tiles: b.tiles, tileSize: 256, maxzoom: b.max, attribution: b.attr });
+  map.addSource('base', { type: 'raster', tiles: ['offtile://' + key + '/{z}/{x}/{y}'], tileSize: 256, maxzoom: b.max, attribution: b.attr });
   map.addLayer({ id: 'base', type: 'raster', source: 'base' }, map.getLayer('p-fill') ? 'p-fill' : undefined);
   tileErr = 0;
 }
@@ -448,8 +575,11 @@ function refreshSource(){ const s = map.getSource('parcels'); if (s) s.setData(g
 function initMap(){
   map = new maplibregl.Map({
     container: 'map', style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe7ea' } }] },
-    center: [120.5249, 23.8559], zoom: 15, maxZoom: 20, attributionControl: { compact: true }, dragRotate: true, touchPitch: false
+    center: [120.5249, 23.8559], zoom: 15, maxZoom: 20, attributionControl: { compact: true }, dragRotate: true, touchPitch: false,
+    fadeDuration: 0, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) // 少一層淡入重疊、降低顯示負擔
   });
+  map.getCanvas().addEventListener('webglcontextlost', () => toast('地圖顯示異常，自動恢復中…', 3000));
+  map.getCanvas().addEventListener('webglcontextrestored', () => { try { setBase(opts.base); map.resize(); map.triggerRepaint(); } catch (x) {} });
   map.touchZoomRotate.enable();
   map.on('load', () => {
     mapReady = true;
@@ -494,7 +624,7 @@ function initMap(){
     map.on('error', ev => { // 底圖載入失敗提示
       const m = ev && ev.error && String(ev.error.message || ''); if (!m) return;
       if (ev.sourceId === 'base' || /tile|Failed to fetch|NetworkError/i.test(m)) {
-        tileErr++; if (tileErr > 6 && Date.now() - tileErrToastAt > 20000) { tileErrToastAt = Date.now(); toast('底圖載入不穩，可到 ⚙ 設定換底圖', 4000); }
+        tileErr++; if (tileErr > 6 && Date.now() - tileErrToastAt > 20000) { tileErrToastAt = Date.now(); toast(navigator.onLine ? '底圖載入不穩，可到 ⚙ 設定換底圖' : '目前沒有網路，只顯示已下載的離線地圖', 4000); }
       }
     });
     refreshAll(true);
@@ -635,9 +765,7 @@ function setDone(id, v){
   LS.set('done', done);
   if (v && selId === id) selId = null;
   refreshAll(false);
-  scheduleReplan();
-  if (v) toast('已標記完成：' + nameOf(p), 6000, { label: '復原', fn: () => setDone(id, false) });
-  else toast('已恢復：' + nameOf(p));
+  syncPlan();
   if ($('sheetRoad').getAttribute('data-hist')) renderPending();
 }
 
@@ -665,45 +793,104 @@ function dropPin(ll){
   if (tp) $('pnSave').onclick = () => { navPts[tp.id] = [lon, lat]; LS.set('navpt', navPts); toast('已記為 ' + nameOf(tp) + ' 的停靠點'); };
   $('pnDel').onclick = () => { if (pinMarker) { pinMarker.remove(); } $('sheetRoad').style.display = 'none'; if (dest && dest.label === '圖釘位置') clearDest(); };
 }
-function setDest(lon, lat, label){ dest = { lon, lat, label }; routeInfo = null; lastRouteAt = 0; lastRouteFrom = null; updateRouteBar(); fetchRoute(true); }
-function clearDest(){ dest = null; routeInfo = null; const src = map && map.getSource('route'); if (src) src.setData({ type: 'FeatureCollection', features: [] }); updateRouteBar(); }
+function setDest(lon, lat, label){ dest = { lon, lat, label }; routeInfo = null; routeData = null; turnInfo = null; lastRouteAt = 0; lastRouteFrom = null; updateRouteBar(); fetchRoute(true); }
+function clearDest(){ dest = null; routeInfo = null; routeData = null; turnInfo = null; const src = map && map.getSource('route'); if (src) src.setData({ type: 'FeatureCollection', features: [] }); updateRouteBar(); }
 function updateRouteBar(){
   const b = $('routebar'); if (!dest) { b.style.display = 'none'; return; }
-  const info = routeInfo ? ('<b>' + fmtD(routeInfo.d) + '</b>・約 ' + Math.max(1, Math.round(routeInfo.t / 60)) + ' 分鐘') : '<b>查詢路線中…</b>';
-  b.innerHTML = '<div class="rb1">' + info + '<div>→ ' + esc(dest.label) + '</div></div><button class="btn sm" id="rbG">Google</button><button class="btn ghost sm" id="rbX">✕</button>';
-  b.style.display = 'flex';
+  const info = routeInfo ? ('<b id="rbRem">' + fmtD(routeInfo.d) + '</b>・約 ' + Math.max(1, Math.round(routeInfo.t / 60)) + ' 分鐘') : '<b>查詢路線中…</b>';
+  b.innerHTML = '<div class="rb1"><div class="rbT" id="rbTurn"></div>' + info + '<div>→ ' + esc(dest.label) + '</div></div><button class="btn sm" id="rbG">Google</button><button class="btn ghost sm" id="rbX">✕</button>';
+  b.style.display = 'flex'; updateTurnUI();
   $('rbG').onclick = () => openGoogle([dest.lon, dest.lat]);
-  $('rbX').onclick = () => { clearDest(); };
+  $('rbX').onclick = () => { if (planState) planState.nav = false; clearDest(); };
 }
-async function fetchRoute(force){
+async function fetchRoute(force, reroute){
   if (!dest) return;
-  if (!lastFix) { toast('還沒取得定位，無法規劃路線'); return; }
+  if (!lastFix) { if (!reroute) toast('還沒取得定位，無法規劃路線'); return; }
   const now = Date.now();
-  if (!force) {
-    if (now - lastRouteAt < 40000) return;
-    if (lastRouteFrom && Math.hypot((lastFix.lon - lastRouteFrom[0]) * mPerLon(lastFix.lat), (lastFix.lat - lastRouteFrom[1]) * R_LAT) < 80) return;
-  }
+  if (!force && now - lastRouteAt < 10000) return;
   lastRouteAt = now; lastRouteFrom = [lastFix.lon, lastFix.lat];
-  const d = dest;
+  const d = dest, from = [lastFix.lon, lastFix.lat];
   try {
     const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 12000);
-    const r = await fetch('https://router.project-osrm.org/route/v1/driving/' + lastFix.lon + ',' + lastFix.lat + ';' + d.lon + ',' + d.lat + '?overview=full&geometries=geojson', { signal: ctl.signal });
-    clearTimeout(to); const j = await r.json();
+    const hd = (curSpeed >= 2 && headingGPS != null) ? Math.round(headingGPS) % 360 : null; // 行進中：路線順著車頭方向，不要叫你掉頭
+    const q = async br => (await fetch('https://router.project-osrm.org/route/v1/driving/' + from[0] + ',' + from[1] + ';' + d.lon + ',' + d.lat + '?overview=full&geometries=geojson&steps=true' + br, { signal: ctl.signal })).json();
+    let j = await q(hd != null ? '&bearings=' + hd + ',70;' : '');
+    if (hd != null && j.code !== 'Ok') j = await q('');
+    clearTimeout(to);
     if (dest !== d) return; // 期間已改目的地
     if (j.code !== 'Ok' || !j.routes || !j.routes[0]) throw new Error(j.code || '找不到路線');
     const rt = j.routes[0]; routeInfo = { d: rt.distance, t: rt.duration };
+    routeData = buildRouteData(rt); turnInfo = null; noRerouteUntil = 0;
     map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: rt.geometry });
-    updateRouteBar();
-    if (force) {
-      const bb = new maplibregl.LngLatBounds([lastFix.lon, lastFix.lat], [lastFix.lon, lastFix.lat]); rt.geometry.coordinates.forEach(c => bb.extend(c));
+    map.setPaintProperty('route-line', 'line-color', d.planStop ? '#00c853' : '#1565c0');
+    updateRouteBar(); updateGuidance();
+    if (reroute) say('已重新規劃路線', [150, 80, 150]);
+    if (force && !reroute) {
+      const bb = new maplibregl.LngLatBounds(from, from); rt.geometry.coordinates.forEach(c => bb.extend(c));
       setFollow(false); map.fitBounds(bb, { padding: { top: 190, bottom: 120, left: 40, right: 40 }, bearing: 0, maxZoom: 17, duration: 600 });
-      toast('路線已顯示。要開始跟隨行車，請按 ◎', 4000);
+      if (!d.planStop) toast('路線已顯示。要開始跟隨行車，請按 ◎', 4000);
     }
   } catch (e) {
     if (dest !== d) return;
+    if (reroute || routeData) { noRerouteUntil = Date.now() + 15000; return; } // 沒訊號：沿用原路線，稍後再試，不彈訊息
     routeInfo = null; const src = map.getSource('route'); if (src) src.setData({ type: 'FeatureCollection', features: [] }); updateRouteBar();
-    toast('路線查詢失敗（' + (e.name === 'AbortError' ? '逾時' : e.message) + '），可按 Google 改用 Google 地圖導航', 5000);
+    if (force) toast('路線查詢失敗（' + (e.name === 'AbortError' ? '逾時' : e.message) + '），可按 Google 改用 Google 地圖導航', 5000);
   }
+}
+/* ---------- 轉彎導引（像 Google 地圖）：沿路線算位置、錯過路口立刻重新規劃 ---------- */
+function buildRouteData(rt){
+  const co = rt.geometry.coordinates, cum = [0];
+  for (let i = 1; i < co.length; i++) cum.push(cum[i - 1] + Math.hypot((co[i][0] - co[i - 1][0]) * mPerLon(co[i][1]), (co[i][1] - co[i - 1][1]) * R_LAT));
+  const steps = []; let from = 0;
+  ((rt.legs && rt.legs[0] && rt.legs[0].steps) || []).forEach(st => {
+    const m = st.maneuver || {}, loc = m.location; if (!loc) return;
+    let bi = from, bd = Infinity;
+    for (let i = from; i < co.length; i++) { const dd = Math.hypot((co[i][0] - loc[0]) * mPerLon(loc[1]), (co[i][1] - loc[1]) * R_LAT); if (dd < bd) { bd = dd; bi = i; } if (dd < 1) break; }
+    from = bi; steps.push({ type: m.type, mod: m.modifier, exit: m.exit, name: st.name || '', at: cum[bi], said: 0 });
+  });
+  return { co, cum, total: cum[cum.length - 1], steps, off: 0 };
+}
+function locateOnRoute(R, lon, lat){
+  const kx = mPerLon(lat); let best = { d: Infinity, s: 0 };
+  for (let i = 0; i + 1 < R.co.length; i++) {
+    const ax = (R.co[i][0] - lon) * kx, ay = (R.co[i][1] - lat) * R_LAT, bx = (R.co[i + 1][0] - lon) * kx, by = (R.co[i + 1][1] - lat) * R_LAT;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy; let u = L2 > 0 ? -(ax * dx + ay * dy) / L2 : 0; u = Math.max(0, Math.min(1, u));
+    const d = Math.hypot(ax + u * dx, ay + u * dy);
+    if (d < best.d) best = { d, s: R.cum[i] + u * Math.sqrt(L2) };
+  }
+  return best;
+}
+const TURN_MOD = { 'left': ['左轉', '↰'], 'right': ['右轉', '↱'], 'slight left': ['靠左', '↖'], 'slight right': ['靠右', '↗'], 'sharp left': ['大幅左轉', '↰'], 'sharp right': ['大幅右轉', '↱'], 'uturn': ['迴轉', '↶'] };
+function turnOf(st){
+  if (st.type === 'arrive') return { t: '到達目的地', i: '⚑' };
+  if (st.type === 'roundabout' || st.type === 'rotary') return { t: '進圓環，第 ' + (st.exit || '?') + ' 個出口', i: '⟳' };
+  if (st.type === 'depart' || st.type === 'new name') return null;
+  const m = TURN_MOD[st.mod]; return m ? { t: m[0], i: m[1] } : null;
+}
+function updateGuidance(){
+  const R = routeData; if (!R || !dest || !lastFix) return;
+  const loc = locateOnRoute(R, lastFix.lon, lastFix.lat), now = Date.now();
+  // 偏離路線（超過 35 公尺、連續兩次定位）→ 馬上從目前位置重新規劃到同一個下一站
+  if (loc.d > Math.max(35, (lastFix.acc || 0) * 1.5)) R.off++; else R.off = 0;
+  if (R.off >= 2 && now > noRerouteUntil && now - lastRouteAt > 3000) { R.off = 0; fetchRoute(true, true); }
+  const nx = R.steps.find(st => st.type !== 'depart' && turnOf(st) && st.at > loc.s + 5);
+  if (nx) {
+    const tn = turnOf(nx), dist = nx.at - loc.s;
+    turnInfo = { icon: tn.i, text: tn.t, dist, name: nx.name, arrive: nx.type === 'arrive' };
+    if (!nx.arrive) {
+      if (dist <= 250 && !(nx.said & 1)) { nx.said |= 1; say('前方 ' + Math.max(10, Math.round(dist / 10) * 10) + ' 公尺 ' + tn.t, [120]); }
+      if (dist <= 70 && !(nx.said & 2)) { nx.said |= 2; say(tn.t, [200]); }
+    }
+  } else turnInfo = null;
+  R.prog = loc.s; R.offD = loc.d; updateTurnUI();
+}
+function updateTurnUI(){
+  const el = $('rbTurn'); if (!el) return;
+  const R = routeData;
+  if (turnInfo) el.textContent = turnInfo.icon + ' ' + (turnInfo.arrive ? '' : '前方 ') + fmtD(Math.max(0, turnInfo.dist)) + ' ' + turnInfo.text + (turnInfo.name && !turnInfo.arrive ? '（' + turnInfo.name + '）' : '');
+  else el.textContent = '';
+  el.style.display = turnInfo ? 'block' : 'none';
+  const rem = $('rbRem'); if (rem && R && R.prog != null) rem.textContent = fmtD(Math.max(0, R.total - R.prog));
 }
 /* ---------- 巡田路線規劃：全部用路線服務（OSRM），跟圖釘路線同一個服務 ---------- */
 //PLAN_BEGIN
@@ -719,15 +906,54 @@ async function osrmRoute(pts, extra){
   finally { clearTimeout(to); }
 }
 // 長路線分段查詢（網址太長服務會拒絕），段與段共用接點
-async function routeLong(pts, brg){
+async function routeLong(pts, brg, cs){
   const N = 150, out = { waypoints: [], routes: [{ distance: 0, legs: [], geometry: { coordinates: [] } }] }, rt = out.routes[0];
   for (let i = 0; i < pts.length - 1; i += N - 1) {
     if (i) await new Promise(r => setTimeout(r, 1100));
-    const j = await osrmRoute(pts.slice(i, i + N), 'overview=full&geometries=geojson&continue_straight=false' + (brg ? '&bearings=' + brg.slice(i, i + N).join(';') : ''));
+    const j = await osrmRoute(pts.slice(i, i + N), 'overview=full&geometries=geojson&continue_straight=' + (cs ? 'true' : 'false') + (brg ? '&bearings=' + brg.slice(i, i + N).join(';') : ''));
     out.waypoints.push(...j.waypoints.slice(i ? 1 : 0));
     rt.distance += j.routes[0].distance; rt.legs.push(...j.routes[0].legs); rt.geometry.coordinates.push(...j.routes[0].geometry.coordinates);
   }
   return out;
+}
+// 路線服務的「距離矩陣」：一次取得所有站點兩兩之間的實際行車距離（含單行道、繞路）
+async function osrmTable(pts){
+  for (let a = 0; a < 2; a++) {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const r = await fetch(OSRM.replace('/route/', '/table/') + pts.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(';') + '?annotations=distance', { signal: ctl.signal });
+      const j = await r.json(); if (j.code === 'Ok' && j.distances) return j.distances.map(row => row.map(v => v == null ? 1e7 : v));
+    } catch (e) {} finally { clearTimeout(to); }
+    await new Promise(r => setTimeout(r, 1200));
+  }
+  return null;
+}
+// 依距離矩陣排順序（起點固定、不回到起點）：最近鄰 + 2-opt + or-opt
+function orderMatrix(C, s0, free, budget){
+  let rest = free.slice(), seq = [], cur = s0;
+  while (rest.length) { let bi = 0, bd = Infinity; rest.forEach((s, i) => { if (C[cur][s] < bd) { bd = C[cur][s]; bi = i; } }); seq.push(rest.splice(bi, 1)[0]); cur = seq[seq.length - 1]; }
+  const pc = q => { let s = 0, p = s0; for (const x of q) { s += C[p][x]; p = x; } return s; };
+  let best = pc(seq), t0 = Date.now(), imp = true;
+  while (imp && Date.now() - t0 < budget) {
+    imp = false;
+    for (let i = 0; i < seq.length - 1; i++) for (let j = i + 1; j < seq.length; j++) {
+      const q = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse(), seq.slice(j + 1)), v = pc(q); if (v < best - 1) { best = v; seq = q; imp = true; }
+    }
+    for (let L = 1; L <= 3; L++) for (let i = 0; i + L <= seq.length; i++) {
+      const seg = seq.slice(i, i + L), rem = seq.slice(0, i).concat(seq.slice(i + L));
+      for (let k = 0; k <= rem.length; k++) { if (k === i) continue; const q = rem.slice(0, k).concat(seg, rem.slice(k)), v = pc(q); if (v < best - 1) { best = v; seq = q; imp = true; break; } }
+    }
+  }
+  return seq;
+}
+// 路線上近乎掉頭（轉彎超過 150 度）的次數
+function countUturns(co){
+  let u = 0, pb = null;
+  for (let i = 1; i < co.length; i++) {
+    const dx = (co[i][0] - co[i - 1][0]) * mPerLon(co[i][1]), dy = (co[i][1] - co[i - 1][1]) * R_LAT; if (Math.hypot(dx, dy) < 2) continue;
+    const b = Math.atan2(dx, dy) * 57.2958; if (pb != null && Math.abs(angDiff(b, pb)) > 150) u++; pb = b;
+  }
+  return u;
 }
 const mDist = (a, b) => Math.hypot((a[0] - b[0]) * mPerLon(a[1]), (a[1] - b[1]) * R_LAT);
 // 田區邊界上的取樣點：最長的幾條邊的中點
@@ -777,7 +1003,8 @@ function orderStops(start, S, budget){
   }
   return seq;
 }
-async function planByOsrm(plist, pos, side, firstId){
+async function planByOsrm(plist, pos, side, firstId, popt){
+  popt = popt || {};
   const start = [pos.lon, pos.lat], MAXPT = 480;
   // 超過上限：先排離目前位置最近的一批；完成後再按規劃會接著排下一批
   let later = 0;
@@ -817,14 +1044,24 @@ async function planByOsrm(plist, pos, side, firstId){
   if (!stops.length) return { stops: [], coords: [], total: 0, unmatched, later };
   // 指定「先去這站」時，該站排第一，其餘從那裡接著排
   const fs = firstId && stops.find(s => s.parcels.some(p => p.id === firstId));
-  const seq = fs ? [fs].concat(orderStops(fs.loc, stops.filter(s => s !== fs), 1500)) : orderStops(start, stops, 1500);
+  // 排序：站數不多（≤99）時用實際行車距離，否則退回直線距離
+  let seq = null;
+  if (stops.length <= 99) {
+    const nodes = [{ loc: start }].concat(stops), C = await osrmTable(nodes.map(s => s.loc));
+    if (C) {
+      if (popt.hd != null && !fs) stops.forEach((s, j) => { if (Math.abs(angDiff(bearingTo(start[1], start[0], s.loc[1], s.loc[0]), popt.hd)) > 110) C[0][j + 1] += 300; }); // 車頭後方的站，起頭少排
+      const fi = fs ? nodes.indexOf(fs) : 0, free = []; for (let i = 1; i < nodes.length; i++) if (i !== fi) free.push(i);
+      seq = (fs ? [fs] : []).concat(orderMatrix(C, fi, free, 3000).map(i => nodes[i]));
+    }
+  }
+  if (!seq) seq = fs ? [fs].concat(orderStops(fs.loc, stops.filter(s => s !== fs), 1500)) : orderStops(start, stops, 1500);
   // 第 2 次查詢：照順序畫路線，指定經過每站時的行車方向
-  let useB = side === 'left', res = null;
+  let useB = side === 'left', res = null, cs = popt.avoidU !== false;
   const free = new Set();
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     const brg = useB ? [''].concat(seq.map(s => free.has(s) ? '' : Math.round(s.head) % 360 + ',60')) : null;
-    try { res = await routeLong([start].concat(seq.map(s => s.loc)), brg); }
-    catch (e) { if (useB && (e.code === 'NoRoute' || e.code === 'NoSegment')) { useB = false; seq.forEach(s => s.right = true); continue; } throw e; }
+    try { res = await routeLong([start].concat(seq.map(s => s.loc)), brg, cs); }
+    catch (e) { if (cs && (e.code === 'NoRoute' || e.code === 'NoSegment')) { cs = false; continue; } if (useB && (e.code === 'NoRoute' || e.code === 'NoSegment')) { useB = false; seq.forEach(s => s.right = true); continue; } throw e; }
     if (!useB) break;
     // 指定方向後被貼到別條路（例如單行道方向不合）→ 該站不指定方向，標右側
     let moved = 0; seq.forEach((s, i) => { if (!free.has(s) && mDist(res.waypoints[i + 1].location, s.loc) > 25) { free.add(s); s.right = true; moved++; } });
@@ -832,23 +1069,32 @@ async function planByOsrm(plist, pos, side, firstId){
   }
   const rt = res.routes[0]; let at = 0;
   const out = seq.map((s, i) => { at += rt.legs[i].distance; return { s, at }; });
-  return { stops: out, coords: rt.geometry.coordinates, total: rt.distance, unmatched, later };
+  return { stops: out, coords: rt.geometry.coordinates, total: rt.distance, unmatched, later, uturn: countUturns(rt.geometry.coordinates), avoidU: cs };
 }
 //PLAN_END
 let planState = null, planMarkers = [], planBusy = false;
 function clearPlan(){
-  planGen++; clearTimeout(replanTimer); planState = null; planMarkers.forEach(m => m.remove()); planMarkers = [];
+  planGen++; clearTimeout(replanTimer); planState = null; planMarkers.forEach(m => m.remove()); planMarkers = []; if (dest && dest.planStop) clearDest();
   ['plan', 'planreq'].forEach(k => { const src = map && map.getSource(k); if (src) src.setData({ type: 'FeatureCollection', features: [] }); });
 }
-let planGen = 0, replanTimer = null, planAgain = false;
-// 標記完成（或復原）後自動從目前位置重排
-function scheduleReplan(){
-  if (!planState && !planBusy) return;
-  clearTimeout(replanTimer); replanTimer = setTimeout(() => { if (planState) runPlan({ quiet: true }); }, 1200);
+let planGen = 0, replanTimer = null;
+function drawPlanMarkers(){
+  planMarkers.forEach(m => m.remove()); planMarkers = [];
+  if (!planState) return;
+  planState.stops.slice(0, 120).forEach((s, i) => { const el = document.createElement('div'); el.className = 'pmk' + (i === 0 ? ' next' : ''); el.textContent = s.k; el.onclick = ev => { ev.stopPropagation(); showStop(s.k); }; planMarkers.push(new maplibregl.Marker({ element: el, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat(s.mid).addTo(map)); });
+}
+// 標記完成（或復原）後：不重排，沿用原順序，已完成的站拿掉、編號不變，下一站就是剩下的第一站
+function syncPlan(){
+  const P = planState; if (!P) return;
+  P.stops = P.all.filter(s => s.it.parcels.some(p => !p.done));
+  if (!P.stops.length) { clearPlan(); toast('規劃的站點都完成了', 3000); return; }
+  drawPlanMarkers();
+  if (P.nav) { const s = P.stops[0]; if (!dest || !dest.planStop || dest.stopRef !== s) setStopDest(s, false); }
+  if ($('planResult') && $('planResult').firstChild) renderPlanResult();
 }
 async function runPlan(o){
   o = o || {};
-  if (planBusy) { if (o.quiet) planAgain = true; return; } planBusy = true;
+  if (planBusy) { return; } planBusy = true;
   const gen = planGen, old = planState, say2 = t => { if ($('planStatus')) $('planStatus').innerHTML = t; };
   try {
     // 自動重排沿用原本規劃的範圍；手動按規劃則重新決定範圍
@@ -860,7 +1106,7 @@ async function runPlan(o){
     const pos = lastFix ? { lon: lastFix.lon, lat: lastFix.lat } : { lon: map.getCenter().lng, lat: map.getCenter().lat };
     say2('規劃中…（農田 ' + scope.length + ' 筆）'); await new Promise(r => setTimeout(r, 30));
     const side = opts.planSide === 'any' ? 'any' : 'left';
-    const res = await planByOsrm(scope, pos, side, firstIds[0]);
+    const res = await planByOsrm(scope, pos, side, firstIds[0], { avoidU: opts.avoidU !== false, hd: (curSpeed >= 2 && headingGPS != null) ? headingGPS : null });
     if (gen !== planGen) return; // 期間已清除規劃
     if (!res.stops.length) { say2('找不到田區附近的道路（距離超過 120 公尺）。'); return; }
     const coords = res.coords, total = res.total, reqLines = [];
@@ -871,11 +1117,10 @@ async function runPlan(o){
       if (q.right) rightCnt += q.parcels.length;
       return { it: { parcels: q.parcels, name: q.name, right: q.right }, k: k + 1, at: x.at, mid: q.loc, start: q.loc };
     });
-    planState = { ids, firstIds, stops, coords, total, unmatched: res.unmatched, later: res.later, unreach: [], rightCnt, nParcels: scope.length, from: pos, side };
+    planState = { ids, firstIds, stops, all: stops.slice(), nav: !!(old && old.nav), uturn: res.uturn, avoidU: res.avoidU, coords, total, unmatched: res.unmatched, later: res.later, unreach: [], rightCnt, nParcels: scope.length, from: pos, side };
     map.getSource('plan').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
     map.getSource('planreq').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: reqLines } });
-    planMarkers.forEach(x => x.remove()); planMarkers = [];
-    stops.slice(0, 120).forEach(s => { const el = document.createElement('div'); el.className = 'pmk'; el.textContent = s.k; el.onclick = ev => { ev.stopPropagation(); showStop(s.k); }; planMarkers.push(new maplibregl.Marker({ element: el, rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat(s.mid).addTo(map)); });
+    drawPlanMarkers();
     // 正在導航到某一站時，目的地跟著換成新的第 1 站
     if (dest && dest.planStop && !o.firstIds) setStopDest(stops[0], false);
     if (!o.quiet) {
@@ -888,13 +1133,16 @@ async function runPlan(o){
   } catch (e) {
     say2('規劃失敗：' + e.message);
     if (o.quiet || o.firstIds) toast('路線更新失敗，先沿用原路線。' + e.message, 5000);
-  } finally { planBusy = false; if (planAgain) { planAgain = false; scheduleReplan(); } }
+  } finally { planBusy = false; }
 }
 function setStopDest(s, show){
-  const label = '第 ' + s.k + ' 站：' + nameOf(s.it.parcels[0]);
+  if (planState) planState.nav = true;
+  const ps = s.it.parcels.filter(p => !p.done), label = '第 ' + s.k + ' 站：' + nameOf(ps[0] || s.it.parcels[0]);
   if (show) setDest(s.start[0], s.start[1], label);
-  else { dest = { lon: s.start[0], lat: s.start[1], label }; routeInfo = null; lastRouteAt = 0; lastRouteFrom = null; updateRouteBar(); fetchRoute(false); }
-  dest.planStop = true;
+  else { dest = { lon: s.start[0], lat: s.start[1], label }; routeInfo = null; routeData = null; turnInfo = null; lastRouteAt = 0; lastRouteFrom = null; updateRouteBar(); fetchRoute(false); }
+  dest.planStop = true; dest.stopRef = s; dest.parcelIds = s.it.parcels.map(p => p.id);
+  // 開始導航後，地圖只留「到下一站」這一段，不再畫整條規劃線
+  ['plan', 'planreq'].forEach(k => { const src = map.getSource(k); if (src) src.setData({ type: 'FeatureCollection', features: [] }); });
 }
 function showStop(k){
   const s = planState && planState.stops[k - 1]; if (!s) return;
@@ -916,14 +1164,15 @@ async function goFirst(firstIds){
 function renderPlanResult(){
   const box = $('planResult'); if (!box || !planState) return; const P = planState;
   const covered = P.stops.reduce((a, s) => a + s.it.parcels.length, 0);
-  let h = '<div class="meta" style="margin:8px 0"><b>' + P.stops.length + '</b> 站、涵蓋 <b>' + covered + '</b> 筆田區，路線約 <b>' + fmtD(P.total) + '</b>（含到第一站）。</div>';
+  const fresh = P.stops.length === P.all.length;
+  let h = '<div class="meta" style="margin:8px 0">' + (fresh ? '<b>' + P.stops.length + '</b> 站、涵蓋 <b>' + covered + '</b> 筆田區，路線約 <b>' + fmtD(P.total) + '</b>（含到第一站）' + (P.uturn ? '，需迴轉約 ' + P.uturn + ' 處' : '') + '。' : '還剩 <b>' + P.stops.length + '</b> 站、<b>' + covered + '</b> 筆田區。下一站是第 <b>' + P.stops[0].k + '</b> 站。') + '</div>';
   const warn = [];
   if (P.later) warn.push('本次只排最近的 480 筆，另有 ' + P.later + ' 筆較遠的未排入（完成後再按規劃）');
   if (P.side === 'left' && P.rightCnt) warn.push(P.rightCnt + ' 筆因單行道等原因只能在右側拍（列表標 ⚠右側）');
   const bad = P.unmatched.length + P.unreach.reduce((a, it) => a + it.parcels.length, 0);
   if (bad) warn.push(bad + ' 筆離道路太遠或無法到達，未排入');
   if (warn.length) h += '<div class="meta" style="color:#ffb74d">' + warn.join('；') + '</div>';
-  h += '<div class="row" style="margin:8px 0"><button class="btn pri" id="plGo">導航到第 1 站</button><button class="btn" id="plG">Google</button><button class="btn ghost sm" id="plClr">清除規劃</button></div>';
+  h += '<div class="row" style="margin:8px 0"><button class="btn pri" id="plGo">導航到下一站（第 ' + P.stops[0].k + ' 站）</button><button class="btn" id="plG">Google</button><button class="btn ghost sm" id="plClr">清除規劃</button></div>';
   h += '<div class="plist">';
   P.stops.forEach(s => { const ps = s.it.parcels, nm = ps.length > 1 ? nameOf(ps[0]) + ' 等 ' + ps.length + ' 筆' : nameOf(ps[0]); h += '<div class="prow" data-k="' + s.k + '"><b>' + s.k + '</b><span>' + esc(nm) + (s.it.name ? '<small> ・ ' + esc(s.it.name) + '</small>' : '') + (s.it.right ? ' <em>⚠右側</em>' : '') + '</span><small>' + fmtD(s.at) + '</small></div>'; });
   h += '</div>'; box.innerHTML = h;
@@ -937,14 +1186,15 @@ function renderPlanResult(){
 }
 function openPlan(){
   const sel = (id, val, arr) => '<select id="' + id + '">' + arr.map(a => '<option value="' + a[0] + '"' + (val === a[0] ? ' selected' : '') + '>' + a[1] + '</option>').join('') + '</select>';
-  let h = '<button class="close" id="plCloseX">✕</button><h3>巡田路線規劃</h3><div class="meta">每次按「規劃」，都會從你現在的位置重新排，已完成的田區不會再排入。</div>';
+  let h = '<button class="close" id="plCloseX">✕</button><h3>巡田路線規劃</h3><div class="meta">已有規劃時，「導航到下一站」會照原順序走，不會重排；中途離開去辦事、位置變了，再按「重新規劃」才會從目前位置重排。已完成的田區不會再排入。</div>';
   h += '<div class="opt"><span>範圍</span>' + sel('plScope', opts.planScope || 'all', [['all', '全部剩餘'], ['view', '畫面內']]) + '</div>';
   h += '<div class="opt"><span>拍照側</span>' + sel('plSide', opts.planSide || 'left', [['left', '農田在行車左側'], ['any', '不限（只求最短）']]) + '</div>';
-  h += '<div class="row" style="margin:8px 0"><button class="btn pri" id="plRun">從目前位置規劃</button></div><div class="meta" id="planStatus"></div><div id="planResult"></div>';
+  h += '<div class="opt"><span>迴轉</span>' + sel('plU', opts.avoidU === false ? '0' : '1', [['1', '盡量不迴轉（可能較繞）'], ['0', '不限（只求最短）']]) + '</div>';
+  h += '<div class="row" style="margin:8px 0"><button class="btn pri" id="plRun">' + (planState ? '從目前位置重新規劃' : '從目前位置規劃') + '</button></div><div class="meta" id="planStatus"></div><div id="planResult"></div>';
   $('sheetRoad').innerHTML = h; openSheet('sheetRoad');
   $('plCloseX').onclick = () => $('sheetRoad').style.display = 'none';
-  const save = () => { opts.planScope = $('plScope').value; opts.planSide = $('plSide').value; saveOpts(); };
-  ['plScope', 'plSide'].forEach(i => $(i).onchange = save);
+  const save = () => { opts.planScope = $('plScope').value; opts.planSide = $('plSide').value; opts.avoidU = $('plU').value === '1'; saveOpts(); };
+  ['plScope', 'plSide', 'plU'].forEach(i => $(i).onchange = save);
   $('plRun').onclick = () => { save(); runPlan(); };
   if (planState) renderPlanResult();
 }
@@ -1015,7 +1265,14 @@ function frame(now){
 }
 
 /* ---------- 前方提醒 / 到達 / 過頭 ---------- */
-let alerted = {}, minD = null, overAlerted = false, arriveHold = 0, arriveId = null;
+let alerted = {}, minD = null, overAlerted = false, arriveHold = 0, arriveId = null, alertFor = null;
+function targetParcel(){
+  const tp = selId ? byId(selId) : null; if (tp) return tp;
+  if (!dest || !dest.parcelIds || !lastFix) return null;
+  let best = null, bd = Infinity;
+  dest.parcelIds.forEach(id => { const q = byId(id); if (q && !q.done) { const d = distToPolygon(lastFix.lon, lastFix.lat, q.ring).d; if (d < bd) { bd = d; best = q; } } });
+  return best;
+}
 function say(txt, vib){
   if (opts.voice && 'speechSynthesis' in window) { try { const u = new SpeechSynthesisUtterance(txt); u.lang = 'zh-TW'; u.rate = 1.05; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {} }
   if (vib && navigator.vibrate) { try { navigator.vibrate(vib); } catch (e) {} }
@@ -1034,8 +1291,9 @@ function evaluate(){
   if (curSpeed < 8) for (const p of remain) { if (pointInRing(lastFix.lon, lastFix.lat, p.ring)) { inside = p; break; } }
   if (inside) { arriveHold++; if (arriveHold >= 2 && arriveId !== inside.id) { arriveId = inside.id; say('已到達 ' + nameOf(inside), [200]); if (opts.autoDone) { setDone(inside.id, true); arriveId = null; } } }
   else { arriveHold = 0; arriveId = null; }
-  // 目標提醒
-  const tp = selId ? byId(selId) : null;
+  // 目標提醒（設為目標的田區；沒有的話用「導航中的下一站」最近的那塊）
+  const tp = targetParcel();
+  if (tp && tp.id !== alertFor) { alertFor = tp.id; alerted = {}; minD = null; overAlerted = false; }
   if (tp && !tp.done) {
     const m = measure(tp);
     if (minD == null || m.d < minD) { minD = m.d; overAlerted = false; }
@@ -1049,15 +1307,15 @@ function evaluate(){
   updateGuide(remain, tp);
   if (dest) {
     const dd = Math.hypot((lastFix.lon - dest.lon) * mPerLon(lastFix.lat), (lastFix.lat - dest.lat) * R_LAT);
-    if (dd < 35) { say('已到達 ' + dest.label, [200, 100, 200]); toast('已到達 ' + dest.label, 4000); clearDest(); } else fetchRoute(false);
+    if (dd < 35) { say('已到達 ' + dest.label, [200, 100, 200]); clearDest(); } else if (!routeData) fetchRoute(false); else updateGuidance();
   }
   updateBanner();
 }
 let lastMeasure = null;
 function updateBanner(){
-  const b = $('banner'); if (!lastFix && !selId && !arriveId) { b.style.display = 'none'; return; }
-  const tp = selId ? byId(selId) : null;
-  if (arriveId) {
+  const b = $('banner'); if (!lastFix && !selId) { b.style.display = 'none'; return; }
+  const tp = targetParcel();
+  if (false) {
     const p = byId(arriveId); if (!p) { b.style.display = 'none'; return; }
     b.className = 'banner arrive'; b.style.display = 'block';
     b.innerHTML = '<div class="t1">已到達 ' + esc(nameOf(p)) + '</div><div class="t2">' + esc(p.farmer) + '</div><div class="row" style="margin-top:6px"><button class="btn ok" id="bDone">標記完成</button><button class="btn ghost sm" id="bSkip">稍後</button></div>';
@@ -1086,6 +1344,8 @@ function renderSettings(){
   h += '<div class="opt"><span>完成紀錄／待在網站刪除的清單（' + parcels.concat(noGeo).filter(p => p.done).length + ' 筆）</span><button class="btn sm" id="sPend">查看</button></div>';
   h += '<div class="opt"><span>匯出剩餘田區（可直接匯入農務E把抓）</span><button class="btn sm" id="sExp">匯出</button></div>';
   h += '<div class="opt"><span>底圖</span><select id="sBase">' + Object.keys(BASES).map(k => '<option value="' + k + '"' + (opts.base === k ? ' selected' : '') + '>' + BASES[k].name + '</option>').join('') + '</select></div>';
+  h += '<div class="opt"><span>離線地圖（沒訊號時用）</span><button class="btn sm pri" id="sOff">下載／管理</button></div>';
+  h += '<div class="opt"><span>畫面花屏時按這個重繪</span><button class="btn sm" id="sRedraw">重繪地圖</button></div>';
   h += '<div class="opt"><span>行車方向朝上</span><input type="checkbox" id="sHead"' + (opts.headUp ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>車速快時自動拉遠地圖</span><input type="checkbox" id="sAZ"' + (opts.autoZoom ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>語音提醒（前方距離、過頭、到達）</span><input type="checkbox" id="sVoice"' + (opts.voice ? ' checked' : '') + '></div>';
@@ -1101,6 +1361,8 @@ function renderSettings(){
   $('sPend').onclick = renderPending;
   $('sExp').onclick = exportRemaining;
   $('sBase').onchange = e => setBase(e.target.value);
+  $('sOff').onclick = renderOffline;
+  $('sRedraw').onclick = () => { try { setBase(opts.base); map.resize(); map.triggerRepaint(); refreshSource(); toast('已重繪'); } catch (e) { toast('重繪失敗，請重新整理頁面'); } };
   $('sHead').onchange = e => { opts.headUp = e.target.checked; saveOpts(); if (!opts.headUp) map.easeTo({ bearing: 0 }); };
   $('sAZ').onchange = e => { opts.autoZoom = e.target.checked; saveOpts(); };
   $('sVoice').onchange = e => { opts.voice = e.target.checked; saveOpts(); if (opts.voice) say('語音提醒已開啟'); };
@@ -1158,12 +1420,12 @@ function exportRemaining(){
   try { XLSX.writeFile(wb, name); toast('已匯出 ' + remain.length + ' 筆：' + name, 5000); } catch (e) { toast('匯出失敗：' + e.message, 5000); }
 }
 function renderPending(){
-  const list = parcels.concat(noGeo).filter(p => p.done).sort((a, b) => (done[a.id] || 0) - (done[b.id] || 0));
+  const list = parcels.concat(noGeo).filter(p => p.done).sort((a, b) => (done[b.id] || 0) - (done[a.id] || 0));
   const fmt = t => { const d = new Date(t); const p2 = n => String(n).padStart(2, '0'); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()); };
-  let h = '<button class="close" id="pdClose">✕</button><h3>完成紀錄（' + list.length + ' 筆）</h3><div class="meta">依完成順序排列，由舊到新。按錯的可以按「恢復」放回地圖。到農務E把抓網站刪除後，重新匯出 Excel 再載入，這份清單會自動清掉。</div>';
+  let h = '<button class="close" id="pdClose">✕</button><h3>完成紀錄（' + list.length + ' 筆）</h3><div class="meta">依完成順序排列，<b>最新完成的在最上面</b>。按錯的可以按「恢復」放回地圖。到農務E把抓網站刪除後，重新匯出 Excel 再載入，這份清單會自動清掉。</div>';
   if (list.length) {
     h += '<div class="row" style="margin:8px 0"><button class="btn ok" id="pdExp">匯出剩餘未完成（Excel）</button><button class="btn ghost sm" id="pdCopy">複製已完成清單</button></div><table><tr><th>#</th><th>完成時間</th><th>地段 地號</th><th></th></tr>';
-    list.forEach((p, i) => { h += '<tr><td>' + (i + 1) + '</td><td>' + (done[p.id] ? fmt(done[p.id]) : '—') + '</td><td>' + esc(p.town) + ' ' + esc(p.noRaw) + (p.sub ? ' <small>' + esc(p.sub) + '</small>' : '') + '<br><small>' + esc(p.farmer) + '</small></td><td><button class="btn sm" data-r="' + esc(p.id) + '">恢復</button></td></tr>'; });
+    list.forEach((p, i) => { h += '<tr><td>' + (list.length - i) + '</td><td>' + (done[p.id] ? fmt(done[p.id]) : '—') + '</td><td>' + esc(p.town) + ' ' + esc(p.noRaw) + (p.sub ? ' <small>' + esc(p.sub) + '</small>' : '') + '<br><small>' + esc(p.farmer) + '</small></td><td><button class="btn sm" data-r="' + esc(p.id) + '">恢復</button></td></tr>'; });
     h += '</table>';
   } else h += '<div class="meta">目前沒有完成的田區。</div>';
   $('sheetRoad').innerHTML = h; openSheet('sheetRoad'); $('sheetRoad').setAttribute('data-hist', '1');
@@ -1183,7 +1445,7 @@ function boot(){
   $('fabFollow').onclick = () => { manualZoom = false; setFollow(true); if (disp) map.easeTo({ center: [disp.lon, disp.lat] }); };
   $('fabNear').onclick = showNearest;
   $('fabHist').onclick = renderPending;
-  $('fabPlan').onclick = () => { openPlan(); runPlan(); };
+  $('fabPlan').onclick = () => { openPlan(); if (!planState) runPlan(); }; // 已有規劃就先不重排，由你選「導航下一站」或「重新規劃」
   $('fabFit').onclick = () => { const rem = parcels.filter(p => !p.done); fitTo(rem.length ? rem : parcels); };
   $('btnPick').onclick = () => $('file').click();
   $('btnSkip').onclick = () => $('welcome').style.display = 'none';
@@ -1195,7 +1457,8 @@ function boot(){
 }
 let compassAsked = false;
 function enableCompassOnce(){ if (compassAsked) return; compassAsked = true; enableCompass(); }
-window.__nav = { renderParcel, setDone, showStop, runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('farm-nav-sw.js').catch(() => {});
+window.__nav = { getGuide: () => ({ turn: turnInfo, has: !!routeData, off: routeData && routeData.off }), OFF, idbReq, renderOffline, parentTile, getTile, renderParcel, setDone, showStop, runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
 boot();
 })();
 </script>
