@@ -984,8 +984,8 @@ function edgePoints(ring, k){
   const out = E.slice(0, k).map(e => e.m);
   return out.length ? out : [ring[0]];
 }
-// 邊界相距 10 公尺內視為連在一起；整群最大約 250 公尺，避免一長串併成一站
-const JOIN_M = 10, GROUP_M = 250;
+// 邊界相距 30 公尺內（含隔著馬路兩側）視為同一處、只排一個停靠點；整群最大約 300 公尺，避免一長串併成一站
+const JOIN_M = 30, GROUP_M = 300;
 function clusterParcels(list){
   const par = list.map((_, i) => i), find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
   const box = list.map(p => ringBBox(p.ring)), group = box.map(b => b.slice());
@@ -1058,7 +1058,7 @@ async function planByOsrm(plist, pos, side, firstId, popt){
     const members = idx.map(i => plist[i]), c = [0, 0];
     members.forEach(p => p.ring.forEach(q => { c[0] += q[0] / p.ring.length / members.length; c[1] += q[1] / p.ring.length / members.length; }));
     const head = (bearingTo(b.loc[1], b.loc[0], c[1], c[0]) + 90) % 360; // 往這個方向開，田在左側
-    const near = stops.find(s => mDist(s.loc, b.loc) < 30 && Math.abs(angDiff(s.head, head)) < 60);
+    const near = stops.find(s => mDist(s.loc, b.loc) < 50); // 停靠點相近就併成一個（不管田在路的哪一側）
     if (near) near.parcels.push(...members); else stops.push({ loc: b.loc, name: b.name, head, parcels: members, right: false });
   });
   if (!stops.length) return { stops: [], coords: [], total: 0, unmatched, later };
@@ -1335,7 +1335,7 @@ function evaluate(){
   // 到達判斷：車速不快、位在剩餘田區範圍內
   let inside = null;
   if (curSpeed < 8) for (const p of remain) { if (pointInRing(lastFix.lon, lastFix.lat, p.ring)) { inside = p; break; } }
-  if (inside) { arriveHold++; if (arriveHold >= 2 && arriveId !== inside.id) { arriveId = inside.id; announceArrive([inside.id].concat(dest && dest.planStop && dest.parcelIds && dest.parcelIds.indexOf(inside.id) >= 0 ? dest.parcelIds : []), '已到達 ' + nameOf(inside), [200]); if (opts.autoDone) { setDone(inside.id, true); arriveId = null; } } }
+  if (inside) { arriveHold++; if (arriveHold >= 2 && arriveId !== inside.id) { arriveId = inside.id; const grp = dest && dest.planStop && dest.parcelIds && dest.parcelIds.indexOf(inside.id) >= 0 ? dest.parcelIds : []; announceArrive([inside.id].concat(grp), grp.length > 1 ? '已到達' : '已到達 ' + nameOf(inside), [200]); if (opts.autoDone) { setDone(inside.id, true); arriveId = null; } } }
   else { arriveHold = 0; arriveId = null; }
   // 目標提醒（設為目標的田區；沒有的話用「導航中的下一站」最近的那塊）
   const tp = targetParcel();
@@ -1356,7 +1356,7 @@ function evaluate(){
   if (dest) {
     const dd = Math.hypot((lastFix.lon - dest.lon) * mPerLon(lastFix.lat), (lastFix.lat - dest.lat) * R_LAT);
     if (dd < 35) {
-      if (dest.planStop) { const ids = dest.parcelIds || [], q = targetParcel() || byId(ids[0]); announceArrive(ids.concat(['dest']), '已到達 ' + (q ? nameOf(q) : dest.label), [200, 100, 200]); if (planState) planState.arrivedRef = dest.stopRef; }
+      if (dest.planStop) { const ids = dest.parcelIds || [], q = targetParcel() || byId(ids[0]); announceArrive(ids.concat(['dest']), ids.length > 1 ? '已到達' : '已到達 ' + (q ? nameOf(q) : dest.label), [200, 100, 200]); if (planState) planState.arrivedRef = dest.stopRef; } // 多塊田同一站只說「已到達」，不唸一長串地號
       else announceArrive(['dest'], '已到達 ' + dest.label, [200, 100, 200]);
       clearDest();
     } else if (!routeData) fetchRoute(false); else updateGuidance();
