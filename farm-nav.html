@@ -343,7 +343,7 @@ const opts = Object.assign({ base: 'osm', voice: false, autoDone: false, showDon
   d1: 300, d2: 150, d3: 60, avoidU: true }, LS.get('opts', {}));
 let selId = null, follow = true, lastUserZoom = 0, gestureActive = false, manualZoom = false;
 let routeData = null, turnInfo = null, noRerouteUntil = 0, routeErr = false;
-let dest = null, routeInfo = null, lastRouteAt = 0, lastRouteFrom = null, pinMarker = null, lpTimer = null, lpStart = null, suppressClickUntil = 0;
+let pinShown = false, dest = null, routeInfo = null, lastRouteAt = 0, lastRouteFrom = null, pinMarker = null, lpTimer = null, lpStart = null, suppressClickUntil = 0;
 let lastFix = null, disp = null, prevFix = null, curSpeed = 0, headingGPS = null, headingCompass = null, bearingCur = 0, zoomCur = null;
 let mapReady = false, map, meMarker, meEl, labelMarkers = new Map(), tileErr = 0, tileErrToastAt = 0;
 
@@ -559,7 +559,7 @@ function setBase(key){
   if (map.getLayer('base')) map.removeLayer('base');
   if (map.getSource('base')) map.removeSource('base');
   map.addSource('base', { type: 'raster', tiles: b.offline === false ? b.tiles : ['offtile://' + key + '/{z}/{x}/{y}'], tileSize: 256, maxzoom: b.max, attribution: b.attr });
-  map.addLayer({ id: 'base', type: 'raster', source: 'base' }, map.getLayer('p-fill') ? 'p-fill' : undefined);
+  map.addLayer({ id: 'base', type: 'raster', source: 'base', paint: { 'raster-fade-duration': 0 } }, map.getLayer('p-fill') ? 'p-fill' : undefined); // 不做新舊圖磚淡入疊合
   tileErr = 0;
 }
 function geojson(){
@@ -576,10 +576,10 @@ function pinsGeo(){
 }
 function refreshSource(){ const s = map.getSource('parcels'); if (s) s.setData(geojson()); const q = map.getSource('pins'); if (q) q.setData(pinsGeo()); }
 
-function initMap(){
+function initMap(cam){
   map = new maplibregl.Map({
     container: 'map', style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe7ea' } }] },
-    center: [120.5249, 23.8559], zoom: 15, maxZoom: 20, attributionControl: { compact: true }, dragRotate: true, touchPitch: false,
+    center: cam ? [cam.center.lng, cam.center.lat] : [120.5249, 23.8559], zoom: cam ? cam.zoom : 15, bearing: cam ? cam.bearing : 0, maxZoom: 20, attributionControl: { compact: true }, dragRotate: true, touchPitch: false,
     fadeDuration: 0, pixelRatio: Math.min(window.devicePixelRatio || 1, 2) // 少一層淡入重疊、降低顯示負擔
   });
   map.getCanvas().addEventListener('webglcontextlost', () => toast('地圖顯示異常，自動恢復中…', 3000));
@@ -631,7 +631,7 @@ function initMap(){
         tileErr++; if (tileErr > 6 && Date.now() - tileErrToastAt > 20000) { tileErrToastAt = Date.now(); toast(navigator.onLine ? '底圖載入不穩，可到 ⚙ 設定換底圖' : '目前沒有網路，只顯示已下載的離線地圖', 4000); }
       }
     });
-    refreshAll(true);
+    refreshAll(!cam); if (cam) restoreOverlays();
   });
   map.on('dragstart', e => { if (e.originalEvent) setFollow(false); });
   map.on('touchstart', e => {
@@ -648,12 +648,36 @@ function initMap(){
   map.on('rotatestart', e => { if (e.originalEvent) { lastUserZoom = Date.now(); if (follow && opts.headUp) { setFollow(false); toast('已暫停跟隨，按 ◎ 回到我的位置', 3500); } } });
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: false }), 'bottom-left');
   const mc = map.getContainer();
-  mc.addEventListener('touchstart', () => { gestureActive = true; }, { passive: true });
-  const endT = ev => { if (!ev.touches || ev.touches.length === 0) gestureActive = false; };
-  mc.addEventListener('touchend', endT, { passive: true }); mc.addEventListener('touchcancel', endT, { passive: true });
+  if (!initMap._bound) { initMap._bound = true; // 容器不變，重建地圖時不重複綁定
+    mc.addEventListener('touchstart', () => { gestureActive = true; }, { passive: true });
+    const endT = ev => { if (!ev.touches || ev.touches.length === 0) gestureActive = false; };
+    mc.addEventListener('touchend', endT, { passive: true }); mc.addEventListener('touchcancel', endT, { passive: true });
+  }
   meEl = document.createElement('div'); meEl.className = 'me';
   meEl.innerHTML = '<svg viewBox="0 0 26 26" width="26" height="26"><circle cx="13" cy="13" r="12" fill="rgba(30,136,229,.25)"/><path d="M13 2 L21 22 L13 17 L5 22 Z" fill="#1e88e5" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>';
   meMarker = new maplibregl.Marker({ element: meEl, rotationAlignment: 'map', pitchAlignment: 'map' });
+  if (cam && disp) meMarker.setLngLat([disp.lon, disp.lat]).addTo(map);
+}
+// 整個地圖物件拆掉重建（等同重新載入頁面，但保留目前的導航、規劃、定位狀態）：圖磚花屏時「重繪」沒用，要靠這個
+function rebuildMap(){
+  const cam = { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing() };
+  try { closeTip(); planMarkers.forEach(m => m.remove()); if (pinMarker) pinMarker.remove(); if (meMarker) meMarker.remove(); map.remove(); } catch (e) {}
+  mapReady = false; zoomCur = null; gestureActive = false;
+  const c = $('map'); while (c.firstChild) c.removeChild(c.firstChild);
+  initMap(cam);
+}
+function restoreOverlays(){
+  try {
+    if (routeData) { map.getSource('route').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: routeData.co } }); routeData.drawAt = null; routeData.drawI = null; map.setPaintProperty('route-line', 'line-color', dest && dest.planStop ? '#00c853' : '#1565c0'); }
+    const P = planState;
+    if (P && !(dest && dest.planStop)) {
+      map.getSource('plan').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: P.coords } });
+      if (P.reqLines) map.getSource('planreq').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: P.reqLines } });
+    }
+    drawPlanMarkers();
+    if (pinMarker && pinMarker.getLngLat() && pinShown) pinMarker.addTo(map);
+    updateStats(); updateGuidance();
+  } catch (e) {}
 }
 
 /* ---------- 標籤 ---------- */
@@ -784,7 +808,7 @@ function routeToParcel(p){
 function openGoogle(pt){ window.open('https://www.google.com/maps/dir/?api=1&destination=' + pt[1].toFixed(6) + ',' + pt[0].toFixed(6) + '&travelmode=driving', '_blank'); }
 function dropPin(ll){
   if (!pinMarker) pinMarker = new maplibregl.Marker({ color: '#e53935' });
-  pinMarker.setLngLat([ll.lng, ll.lat]).addTo(map);
+  pinMarker.setLngLat([ll.lng, ll.lat]).addTo(map); pinShown = true;
   const lon = ll.lng, lat = ll.lat, tp = selId ? byId(selId) : null;
   let h = '<button class="close" id="pnClose">✕</button><h3>圖釘位置</h3><div class="meta">' + lat.toFixed(6) + ', ' + lon.toFixed(6) + (lastFix ? ' ・ 離你約 ' + fmtD(Math.hypot((lon - lastFix.lon) * mPerLon(lat), (lat - lastFix.lat) * R_LAT)) : '') + '</div><div class="grid">';
   h += '<button class="btn pri" id="pnRoute">在地圖上顯示路線</button><button class="btn" id="pnGoogle">用 Google 地圖導航</button>';
@@ -795,7 +819,7 @@ function dropPin(ll){
   $('pnRoute').onclick = () => { $('sheetRoad').style.display = 'none'; setDest(lon, lat, '圖釘位置'); };
   $('pnGoogle').onclick = () => openGoogle([lon, lat]);
   if (tp) $('pnSave').onclick = () => { navPts[tp.id] = [lon, lat]; LS.set('navpt', navPts); toast('已記為 ' + nameOf(tp) + ' 的停靠點'); };
-  $('pnDel').onclick = () => { if (pinMarker) { pinMarker.remove(); } $('sheetRoad').style.display = 'none'; if (dest && dest.label === '圖釘位置') clearDest(); };
+  $('pnDel').onclick = () => { if (pinMarker) { pinMarker.remove(); pinShown = false; } $('sheetRoad').style.display = 'none'; if (dest && dest.label === '圖釘位置') clearDest(); };
 }
 function setDest(lon, lat, label){ dest = { lon, lat, label }; routeErr = false; routeInfo = null; routeData = null; turnInfo = null; lastRouteAt = 0; lastRouteFrom = null; updateRouteBar(); fetchRoute(true); }
 function clearDest(){ dest = null; routeErr = false; routeInfo = null; routeData = null; turnInfo = null; const src = map && map.getSource('route'); if (src) src.setData({ type: 'FeatureCollection', features: [] }); updateRouteBar(); }
@@ -1153,7 +1177,7 @@ async function runPlan(o){
       if (q.right) rightCnt += q.parcels.length;
       return { it: { parcels: q.parcels, name: q.name, right: q.right }, k: k + 1, at: x.at, mid: q.loc, start: q.loc };
     });
-    planState = { ids, firstIds, stops, all: stops.slice(), nav: !!(o.nav || (old && old.nav)), arrivedRef: null, uturn: res.uturn, avoidU: res.avoidU, coords, total, unmatched: res.unmatched, later: res.later, unreach: [], rightCnt, nParcels: scope.length, from: pos, side };
+    planState = { ids, firstIds, stops, all: stops.slice(), nav: !!(o.nav || (old && old.nav)), arrivedRef: null, uturn: res.uturn, avoidU: res.avoidU, coords, total, unmatched: res.unmatched, later: res.later, unreach: [], rightCnt, nParcels: scope.length, from: pos, side, reqLines };
     map.getSource('plan').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
     map.getSource('planreq').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: reqLines } });
     drawPlanMarkers();
@@ -1290,7 +1314,8 @@ function frame(now){
   meMarker.setLngLat([disp.lon, disp.lat]).setRotation(bearingCur);
   if (follow && !gestureActive && !map.isEasing()) {
     const H = map.getContainer().clientHeight;
-    const o = { center: [disp.lon, disp.lat], padding: { top: Math.round(H * 0.6), bottom: 0, left: 0, right: 0 } };
+    const padTop = Math.round(H * 0.6); if (map.getPadding().top !== padTop) map.setPadding({ top: padTop, bottom: 0, left: 0, right: 0 });
+    const o = { center: [disp.lon, disp.lat] };
     if (opts.headUp && tgtHead != null) o.bearing = mapB; else if (!opts.headUp) o.bearing = 0;
     if (opts.autoZoom && !manualZoom) { // 車速越快縮得越遠，避免開過頭
       const tz = Math.max(15, Math.min(18, 18 - (curSpeed * 3.6) / 25)); if (zoomCur == null) zoomCur = map.getZoom();
@@ -1398,7 +1423,7 @@ function renderSettings(){
   h += '<div class="opt"><span>匯出剩餘田區（可直接匯入農務E把抓）</span><button class="btn sm" id="sExp">匯出</button></div>';
   h += '<div class="opt"><span>底圖</span><select id="sBase">' + Object.keys(BASES).map(k => '<option value="' + k + '"' + (opts.base === k ? ' selected' : '') + '>' + BASES[k].name + '</option>').join('') + '</select></div>';
   h += '<div class="opt"><span>離線地圖（沒訊號時用）</span><button class="btn sm pri" id="sOff">下載／管理</button></div>';
-  h += '<div class="opt"><span>畫面花屏時按這個重繪</span><button class="btn sm" id="sRedraw">重繪地圖</button></div>';
+  h += '<div class="opt"><span>圖磚破圖／花屏時按這個（整個重建地圖，保留導航進度）</span><button class="btn sm" id="sRedraw">重建地圖</button></div>';
   h += '<div class="opt"><span>行車方向朝上</span><input type="checkbox" id="sHead"' + (opts.headUp ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>車速快時自動拉遠地圖</span><input type="checkbox" id="sAZ"' + (opts.autoZoom ? ' checked' : '') + '></div>';
   h += '<div class="opt"><span>語音提醒（前方距離、過頭、到達）</span><input type="checkbox" id="sVoice"' + (opts.voice ? ' checked' : '') + '></div>';
@@ -1415,7 +1440,7 @@ function renderSettings(){
   $('sExp').onclick = exportRemaining;
   $('sBase').onchange = e => setBase(e.target.value);
   $('sOff').onclick = renderOffline;
-  $('sRedraw').onclick = () => { try { setBase(opts.base); map.resize(); map.triggerRepaint(); refreshSource(); toast('已重繪'); } catch (e) { toast('重繪失敗，請重新整理頁面'); } };
+  $('sRedraw').onclick = () => { try { rebuildMap(); toast('已重建地圖'); } catch (e) { toast('重建失敗，請重新整理頁面'); } };
   $('sHead').onchange = e => { opts.headUp = e.target.checked; saveOpts(); if (!opts.headUp) map.easeTo({ bearing: 0 }); };
   $('sAZ').onchange = e => { opts.autoZoom = e.target.checked; saveOpts(); };
   $('sVoice').onchange = e => { opts.voice = e.target.checked; saveOpts(); if (opts.voice) say('語音提醒已開啟'); };
@@ -1511,7 +1536,7 @@ function boot(){
 let compassAsked = false;
 function enableCompassOnce(){ if (compassAsked) return; compassAsked = true; enableCompass(); }
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('farm-nav-sw.js').catch(() => {});
-window.__nav = { getGuide: () => ({ turn: turnInfo, has: !!routeData, off: routeData && routeData.off }), OFF, idbReq, renderOffline, parentTile, getTile, renderParcel, setDone, showStop, runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
+window.__nav = { rebuildMap, getGuide: () => ({ turn: turnInfo, has: !!routeData, off: routeData && routeData.off }), OFF, idbReq, renderOffline, parentTile, getTile, renderParcel, setDone, showStop, runPlan, openPlan, getPlan: () => planState, dropPin, setDest, clearDest, showNearest, compass8, get parcels(){ return parcels; }, get map(){ return map; }, importRows: (rows) => { const r = rowsToParcels(rows); disabledRows = r.dis; headers = TPL_HEAD; applyData(r.ok, r.ng); persistData(); refreshAll(true); $('welcome').style.display = 'none'; }, setTarget, setFollow, state: () => ({ manualZoom, zoom: map.getZoom(), selId, follow, bearingCur, curSpeed, lastStats }) };
 boot();
 })();
 </script>
