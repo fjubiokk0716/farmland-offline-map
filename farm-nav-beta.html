@@ -797,13 +797,18 @@ function renderParcel(id){
 function setTarget(id){
   selId = id; alerted = {}; minD = null; overAlerted = false; refreshSource(); updateLabels(); updateBanner();
 }
+let autoShow = false; // 使用者按「完成」觸發的續導：要強制顯示路線並跟隨
 function setDone(id, v){
   const p = byId(id) || noGeo.find(x => x.id === id); if (!p) return;
   p.done = v; if (v) done[id] = Date.now(); else delete done[id];
   LS.set('done', done);
   if (v && selId === id) selId = null;
   refreshAll(false);
-  syncPlan();
+  // 標記完成 → 有規劃就自動導航到下一站（強制畫路線＋回到跟隨車頭，不用再按導航）
+  if (v && dest && !dest.planStop && dest.parcelIds && dest.parcelIds.indexOf(id) >= 0) clearDest(); // 手動導航的就是這塊：它結束了
+  autoShow = !!(v && planState && lastFix);
+  if (autoShow) planState.nav = true;
+  try { syncPlan(); } finally { autoShow = false; }
   if ($('sheetRoad').getAttribute('data-hist')) renderPending();
 }
 
@@ -1024,7 +1029,8 @@ function orderMatrix(C, s0, free, budget, end){
 const TURN_M = 60, UTURN_M = 150;
 function orderDirected(C, cand, nodeHd, hd0, first, last, budget, turn){
   const n = cand.length, stopOf = new Map(); cand.forEach((cs, i) => cs.forEach(v => stopOf.set(v, i)));
-  const pen = (a, b) => { if (!turn) return 0; const ha = a === 0 ? hd0 : nodeHd[a], hb = nodeHd[b]; if (ha == null || hb == null) return 0; const t = Math.abs(angDiff(ha, hb)); return t < 30 ? 0 : t >= 150 ? UTURN_M : TURN_M * t / 90; };
+  const TM = window.__turnM || TURN_M, UM = window.__uturnM || UTURN_M;
+  const pen = (a, b) => { if (!turn) return 0; const ha = a === 0 ? hd0 : nodeHd[a], hb = nodeHd[b]; if (ha == null || hb == null) return 0; const t = Math.abs(angDiff(ha, hb)); return t < 30 ? 0 : t >= 150 ? UM : TM * t / 90; };
   const cost = q => { let s = 0, p = 0; for (let i = 0; i < q.length; i++) { s += C[p][q[i]] + pen(p, q[i]); p = q[i]; } return s; };
   const pick = (cur, st) => { let bv = cand[st][0], bc = Infinity; cand[st].forEach(v => { const c = C[cur][v] + pen(cur, v); if (c < bc) { bc = c; bv = v; } }); return [bv, bc]; };
   let seq = [], cur = 0; const rest = [];
@@ -1239,7 +1245,7 @@ function ensureNav(){
   if (P.arrivedRef === s) { if (mDist([lastFix.lon, lastFix.lat], s.start) > 120) P.arrivedRef = null; else return; } // 已抵達該站：等你完成它，或開走了才再導
   if (dest && dest.planStop && dest.stopRef === s) return;
   if (dest && !dest.planStop) return; // 你另外放了圖釘／指定目的地，不覆蓋
-  setStopDest(s, false);
+  setStopDest(s, autoShow);
 }
 async function runPlan(o){
   o = o || {};
