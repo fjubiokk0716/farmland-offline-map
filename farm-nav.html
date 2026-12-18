@@ -739,8 +739,14 @@ function renderStatsSheet(){
   h += '<table><tr><th>地段</th><th class="n">畫面內剩</th><th class="n">全段剩/共</th></tr>';
   towns.forEach(t => { h += '<tr class="link" data-t="'+esc(t)+'"><td>'+esc(t)+'</td><td class="n">'+(s.byTownView[t]||0)+'</td><td class="n">'+(s.byTownRem[t]||0)+' / '+s.byTownTot[t]+'</td></tr>'; });
   h += '</table><div class="row" style="margin-top:10px"><button class="btn ok" id="stExp">匯出剩餘未完成（Excel）</button></div>';
-  const ng = noGeo.filter(p=>!p.done).length; if (ng) h += '<div class="meta" style="margin-top:8px">另有 ' + ng + ' 筆沒有座標，無法在地圖上顯示。</div>';
+  const ngL = noGeo.filter(p=>!p.done);
+  if (ngL.length) {
+    h += '<div class="meta" style="margin-top:8px">另有 <b>' + ngL.length + '</b> 筆沒有座標，地圖看不到、也不會排進規劃；現場看過可在這裡按「完成」。</div><table>';
+    ngL.forEach(p => { h += '<tr><td>' + esc(nameOf(p)) + '</td><td class="n"><button class="btn sm ok" data-ng="' + esc(p.id) + '">完成</button></td></tr>'; });
+    h += '</table>';
+  }
   $('sheetStats').innerHTML = h;
+  $('sheetStats').querySelectorAll('button[data-ng]').forEach(b => b.onclick = () => setDone(b.getAttribute('data-ng'), true));
   $('stClose').onclick = () => $('sheetStats').style.display = 'none';
   $('stExp').onclick = exportRemaining;
   $('sheetStats').querySelectorAll('tr.link').forEach(tr => tr.onclick = () => {
@@ -1167,7 +1173,7 @@ async function runPlan(o){
     // 自動重排沿用原本規劃的範圍；手動按規劃則重新決定範圍
     const ids = o.quiet && old ? old.ids : new Set(parcels.filter(p => opts.planScope !== 'view' || inView(p)).map(p => p.id));
     const scope = parcels.filter(p => !p.done && ids.has(p.id));
-    if (!scope.length) { if (o.quiet) clearPlan(); say2('這個範圍沒有剩餘田區。'); return; }
+    if (!scope.length) { if (o.quiet) clearPlan(); const ng = noGeo.filter(p => !p.done).length; say2(ng && !parcels.some(p => !p.done) ? '地圖上的田都完成了；剩下的 ' + ng + ' 筆沒有座標，無法規劃（點上方統計列可看清單）。' : '這個範圍沒有剩餘田區。'); return; }
     const pinF = planPins.first && scope.some(p => p.id === planPins.first) ? [planPins.first] : [];
     const pinL = planPins.last && scope.some(p => p.id === planPins.last) ? planPins.last : null;
     const want = o.firstIds || (o.quiet && old && old.firstIds.length ? old.firstIds : pinF);
